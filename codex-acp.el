@@ -36,7 +36,8 @@
 ;; with `codex login' locally before connecting.  Text/image prompts, streaming,
 ;; skills, models, reasoning effort, cancellation and per-operation ACP
 ;; permissions are supported.  Model/effort options come from model/list;
-;; selected effort is sent on each subsequent turn.
+;; `codex-acp-extra-models' supplements catalogs from older CLIs.  Selected
+;; effort is sent on each subsequent turn.
 ;; agent-chat registers this factory for its Codex TRAMP conversations.
 ;; For other frontends, pass the conversation buffer to the factory and keep
 ;; its default-directory set to the full TRAMP project path.  The normal
@@ -103,6 +104,16 @@ Workspace isolation overrides are appended after these arguments."
 (defcustom codex-acp-model nil
   "Initial model, or nil to use the local Codex default."
   :type '(choice (const nil) string) :group 'codex-acp)
+
+(defcustom codex-acp-extra-models nil
+  "Additional model IDs to offer alongside the Codex model catalog.
+Use this for models not yet listed by the installed Codex CLI, such as
+\"gpt-6.2-astra\" and \"gpt-6.2-sol\".  Codex validates their availability
+when used; listing a model here does not grant access to it.
+Catalog entries supply names and reasoning efforts when available.
+Otherwise, only the model ID is offered, with backend-default effort.
+New or restored sessions pick up changes to this option."
+  :type '(repeat string) :group 'codex-acp)
 
 (defcustom codex-acp-request-timeout 30
   "Timeout in seconds for control requests, excluding model turns."
@@ -1295,38 +1306,63 @@ compatible with source reloads.  An unset override keeps backend defaults."
                 ((member default efforts) default)
                 (t (car efforts))))))
 
+(defun codex-acp--list-models (state success failure &optional cursor models cursors)
+  "Read STATE's complete model catalog, then call SUCCESS or FAILURE.
+CURSOR, MODELS and CURSORS track pagination without publishing partial data."
+  (codex-acp--rpc
+   state "model/list" `((includeHidden . :false)
+                        ,@(when cursor `((cursor . ,cursor))))
+   (lambda (response)
+     (let ((all (vconcat models (map-elt response 'data)))
+           (next (map-elt response 'nextCursor)))
+       (cond
+        ((null next) (funcall success all))
+        ((or (not (stringp next)) (string-empty-p next) (member next cursors))
+         (funcall failure '((message . "Codex returned an invalid model list cursor"))))
+        (t (codex-acp--list-models state success failure next all (cons next cursors))))))
+   failure))
+
+(defun codex-acp--merge-models (models current)
+  "Append configured and CURRENT model IDs missing from catalog MODELS.
+Keep catalog metadata authoritative, including reasoning effort choices."
+  (let ((all (append models nil)))
+    (dolist (id (append codex-acp-extra-models (list current)))
+      (when (and (stringp id) (not (string-empty-p id))
+                 (not (seq-find (lambda (item) (equal (map-elt item 'model) id)) all)))
+        (setq all (append all (list `((model . ,id) (displayName . ,id)
+                                     (description . "Custom model; availability is checked by Codex.")))))))
+    (vconcat all)))
+
 (defun codex-acp--session-ready (state thread model success &optional metadata effort)
   "Attach THREAD with MODEL and EFFORT, call SUCCESS, then use title METADATA."
   (unless (stringp thread) (error "Codex returned no thread ID"))
   (setf (codex-acp--state-thread state) thread
         (codex-acp--state-model state) model
         (map-elt (codex-acp--state-client state) :codex-acp-effort) effort)
-  (codex-acp--rpc
-   state "model/list" '((includeHidden . :false))
-   (lambda (response)
-     (setf (codex-acp--state-models state) (map-elt response 'data))
-     (funcall success
-              `((sessionId . ,thread)
-                (configOptions . ,(codex-acp--config-options state))
-                (modes . ,(copy-tree codex-acp--permission-modes t))
-                (models . ((currentModelId . ,model)
-                           (availableModels .
-                            ,(vconcat
-                              (mapcar (lambda (item)
-                                        `((modelId . ,(map-elt item 'model))
-                                          (name . ,(map-elt item 'displayName))
-                                          (description . ,(map-elt item 'description))))
-                                      (codex-acp--state-models state))))))))
-     (codex-acp--title-ready state metadata)
-     (codex-acp--refresh-skills state))
-   (lambda (error-data)
-     (codex-acp--emit state :error-handlers
-                      `((message . ,(format "Model list unavailable: %s"
-                                            (map-elt error-data 'message)))))
-     (funcall success `((sessionId . ,thread)
-                        (modes . ,(copy-tree codex-acp--permission-modes t))))
-     (codex-acp--title-ready state metadata)
-     (codex-acp--refresh-skills state))))
+  (let ((ready
+         (lambda (models)
+           (setf (codex-acp--state-models state) (codex-acp--merge-models models model))
+           (funcall success
+                    `((sessionId . ,thread)
+                      (configOptions . ,(codex-acp--config-options state))
+                      (modes . ,(copy-tree codex-acp--permission-modes t))
+                      (models . ((currentModelId . ,model)
+                                 (availableModels .
+                                  ,(vconcat
+                                    (mapcar (lambda (item)
+                                              `((modelId . ,(map-elt item 'model))
+                                                (name . ,(map-elt item 'displayName))
+                                                (description . ,(map-elt item 'description))))
+                                            (codex-acp--state-models state))))))))
+           (codex-acp--title-ready state metadata)
+           (codex-acp--refresh-skills state))))
+    (codex-acp--list-models
+     state ready
+     (lambda (error-data)
+       (codex-acp--emit state :error-handlers
+                        `((message . ,(format "Model list unavailable: %s"
+                                              (map-elt error-data 'message)))))
+       (funcall ready nil)))))
 
 (defun codex-acp--replay-item (state item)
   "Replay one Codex history ITEM as ACP updates for STATE."
