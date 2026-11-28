@@ -161,7 +161,8 @@
            (state (codex-acp--state-create
                    :process process :initialized t :directory default-directory
                    :local-directory "/tmp/codex-acp-test-control/" :drain 'pending))
-           (client (list (cons :codex-acp-state state)))
+           (client (list (cons :codex-acp-state state)
+                         (cons :codex-acp-native-directory default-directory)))
            wire result failure)
       (setf (codex-acp--state-client state) client)
       (unwind-protect
@@ -178,7 +179,7 @@
             (let ((params (map-elt (json-parse-string wire :object-type 'alist) 'params)))
               (should (equal (map-elt params 'cwd)
                              ["/tmp/codex-acp-test-project/" "/tmp/codex-acp-test-control/"]))
-              (should (equal (map-elt params 'sourceKinds) ["cli" "vscode" "appServer"])))
+              (should (equal (map-elt params 'sourceKinds) ["cli" "vscode" "exec" "appServer" "unknown"])))
             (codex-acp--filter
              state
              (concat "{\"id\":1,\"result\":{\"data\":[{\"id\":\"saved\","
@@ -193,8 +194,7 @@
             (should-not (map-elt result 'nextCursor))
             (should (equal (map-elt (aref (map-elt result 'sessions) 0) 'title)
                            "Saved title"))
-            (should (equal (map-nested-elt (aref (map-elt result 'sessions) 0)
-                                           '(_meta codex-acp-backend)) "external"))
+            (should-not (map-elt (aref (map-elt result 'sessions) 0) '_meta))
             (should-not (map-elt (aref (map-elt result 'sessions) 1) '_meta)))
         (codex-acp--close state "Test finished")))))
 
@@ -205,6 +205,104 @@
     (should (equal (codex-acp--session-directories state) ["/tmp/remote-control/"]))
     (should-not (codex-acp--native-session-p state '((cwd . "/work/project"))))))
 
+
+(ert-deftest codex-acp-test-resume-preserves-workspace-execution-mode ()
+  (dolist (case '(("/work/project/" "/work/project" "native" native)
+                  ("/work/project/" "/tmp/control" "native" emacs)
+                  ("/work/project/" "/work/other" "native" nil)
+                  ("/work/project/" "/work/project" "mismatch" nil)
+                  ("/ssh:host:/work/project/" "/work/project" "native" nil)))
+    (pcase-let ((`(,directory ,saved-cwd ,saved-id ,expected) case))
+      (let* ((state (codex-acp--state-create :initialized t :directory directory
+                                             :local-directory "/tmp/control/"))
+             (history '((id . "native") (turns . [((id . "previous-turn"))])))
+             replayed result failure)
+        (unless (file-remote-p directory)
+          (setf (codex-acp--state-client state)
+                (list (cons :codex-acp-native-directory directory))))
+        (cl-letf (((symbol-function 'codex-acp--rpc)
+                   (lambda (_state method params success _failure &rest _)
+                     (should (equal (map-elt params 'threadId) "native"))
+                     (pcase method
+                       ("thread/read"
+                        (funcall success `((thread . ((id . ,saved-id) (cwd . ,saved-cwd))))))
+                       ("thread/resume"
+                        (should expected)
+                        (if (eq expected 'native)
+                            (progn
+                              (should (equal (map-elt params 'cwd) "/work/project/"))
+                              (should-not (map-contains-key params 'config))
+                              (should-not (map-contains-key params 'sandbox)))
+                          (should (equal (map-elt params 'cwd) "/tmp/control/"))
+                          (should (equal (map-elt params 'sandbox) "read-only"))
+                          (should (eq (gethash "features.shell_tool" (map-elt params 'config)) :false)))
+                        (funcall success `((thread . ,history) (model . "fixture"))))
+                       (_ (ert-fail method)))))
+                  ((symbol-function 'codex-acp--replay-thread)
+                   (lambda (_state thread) (setq replayed thread)))
+                  ((symbol-function 'codex-acp--session-ready)
+                   (lambda (_state id _model success &rest _)
+                     (funcall success id))))
+          (codex-acp--restore-session
+           state `((sessionId . "native") (cwd . ,directory)) nil
+           (lambda (id) (setq result id))
+           (lambda (err) (setq failure err)))
+          (if expected
+              (progn
+                (should (equal result "native"))
+                (should (equal (codex-acp--state-thread state) result))
+                (should (equal replayed history))
+                (should (eq (codex-acp--native-p state) (eq expected 'native)))
+                (should-not failure))
+            (should (equal (map-elt failure 'message)
+                           "Session does not belong to this Emacs project"))
+            (should-not (codex-acp--state-thread state))
+            (should-not replayed)))))))
+
+(ert-deftest codex-acp-test-native-approval-round-trip-and-expiry ()
+  (dolist (method '("item/commandExecution/requestApproval" "item/fileChange/requestApproval"))
+    (let* ((state (codex-acp--state-create :thread "thread" :turn "turn" :prompt t))
+           (client (list (cons :codex-acp-state state) '(:codex-acp-execution . native)
+                         '(:request-handlers . t)))
+           (params '((threadId . "thread") (turnId . "turn") (itemId . "item")
+                     (availableDecisions . ("accept" "cancel"
+                                            ((acceptWithExecpolicyAmendment . t))))))
+           request updates wire)
+      (setf (codex-acp--state-client state) client)
+      (cl-letf (((symbol-function 'codex-acp--emit)
+                 (lambda (_state hook message)
+                   (should (eq hook :request-handlers))
+                   (setq request message)))
+                ((symbol-function 'codex-acp--write)
+                 (lambda (_state message) (push message wire)))
+                ((symbol-function 'codex-acp--update)
+                 (lambda (_state update) (push update updates))))
+        (codex-acp--dispatch state `((id . 0) (method . ,method) (params . ,params)))
+        (should (equal (mapcar (lambda (option) (map-elt option 'optionId))
+                              (map-nested-elt request '(params options)))
+                       '("accept" "cancel")))
+        (should (equal (map-nested-elt request '(params toolCall kind))
+                       (if (string-match-p "command" method) "execute" "edit")))
+        (let ((response (acp-make-session-request-permission-response
+                         :request-id 0 :option-id "accept")))
+          (codex-acp--response :client client :response response)
+          (codex-acp--response :client client :response response)
+          (should (equal wire '(((id . 0) (result . ((decision . "accept"))))))))
+        (codex-acp--dispatch state `((id . 1) (method . ,method) (params . ,params)))
+        (codex-acp--notification state "serverRequest/resolved"
+                                 '((threadId . "thread") (requestId . 1)))
+        (should (equal (map-elt (car updates) 'requestId) 1))
+        (codex-acp--response :client client
+                             :response (acp-make-session-request-permission-response
+                                        :request-id 1 :option-id "accept"))
+        (should (= 1 (length wire)))
+        (should-not (codex-acp--state-permissions state))
+        (codex-acp--dispatch state `((id . 2) (method . ,method) (params . ,params)))
+        (setf (codex-acp--state-cancelling state) t)
+        (codex-acp--response :client client
+                             :response (acp-make-session-request-permission-response
+                                        :request-id 2 :option-id "accept"))
+        (should (equal (map-nested-elt (car wire) '(result decision)) "cancel"))))))
 
 (ert-deftest codex-acp-test-fork-through-json-transport ()
   "Fork config must cross the actual encoder, including dotted string keys."

@@ -1,8 +1,8 @@
 * codex-acp.el
 
-Use local Codex from an Emacs ACP (Agent Client Protocol) frontend, with Emacs
-workspace tools for local and TRAMP projects. This supports running Codex locally
-while working on code on an SSH host.
+Use local Codex from an Emacs ACP (Agent Client Protocol) frontend. Local
+projects use native Codex tools. TRAMP projects use Emacs workspace tools so
+Codex can stay on the local host while working on an SSH host.
 
 The package provides a client factory. The frontend handles the chat interface,
 input, and permission prompts. Codex communicates with the adapter over stdio;
@@ -87,8 +87,9 @@ The factory accepts an optional conversation buffer and scope:
   project or ~/ssh:user@host:/path/to/project/~ for a remote project. Keep the
   complete TRAMP prefix.
 - ~scope~ defaults to ~directory~, restricting file access to the project and
-  approved directories. Pass ~host~ explicitly for a general conversation on
-  the same host. Writes and commands still require approval.
+  approved directories when using Emacs workspace tools. Pass ~host~
+  explicitly for a general conversation using Emacs tools on the same host.
+  Native local projects use Codex's configured sandbox and approval policy.
 - The frontend should retain the client, handle updates and permission requests,
   and call ~acp-shutdown~ when finished. Use asynchronous ACP APIs such as
   ~acp-send-request~. Each client supports one session.
@@ -117,7 +118,7 @@ Select the ~Codex Emacs~ agent from Agent Shell, or run
 (setq agent-shell-preferred-agent-config 'codex-emacs)
 #+end_src
 
-This entry uses the Elisp adapter and Emacs workspace tools. Agent Shell's
+This entry uses the Elisp adapter. Agent Shell's
 built-in ~codex~ entry continues to use the external ~codex-acp~ executable.
 Codex authentication uses the local CLI login described above.
 
@@ -125,8 +126,8 @@ The integration reuses one client per conversation buffer and keeps complete
 TRAMP paths even when an external-agent path resolver is configured globally.
 Agent Shell supplies streaming output, model and effort menus, session history,
 and permission prompts. Steering and quota queries require separate frontend
-extension support. Native Codex sessions that request the external backend
-cannot be opened through this entry; use the built-in ~codex~ agent for them.
+extension support. Native sessions in the current local project can be
+resumed through this entry.
 
 Current Agent Shell releases probe client factories repeatedly and assume every
 client has an external command. The optional module isolates compatibility with
@@ -139,7 +140,10 @@ running conversations close through normal Agent Shell or buffer cleanup.
 
 ** Permissions and file behavior
 
-By default, reads are allowed within the project and advertised skill
+For native local sessions, Codex applies its own sandbox and approval policy.
+The adapter forwards command and file-change approval requests to the frontend.
+
+For sessions using Emacs tools, reads are allowed by default within the project and advertised skill
 directories. Access to another directory prompts for a grant lasting either
 the current turn or the current connection. Reconnecting requires a new grant.
 Mentioning a path or attaching a file does not grant directory access.
@@ -178,10 +182,10 @@ Available commands appear as ~$name~. Name collisions receive a source prefix
 or numeric suffix; use the names shown by the frontend. Workers read selected
 remote skill content and add it to the prompt.
 
-Sessions are stored by local Codex and separated by project-specific control
-directories. For local projects, the history list also includes native Codex
-sessions for that project. Their metadata asks the frontend to open them with
-the external backend.
+Local Codex stores all sessions. New local project threads use the real
+project directory, so Codex Desktop, the CLI, and Emacs can resume them.
+TRAMP and host-scoped threads use project-specific control directories.
+Existing control-directory threads retain their IDs, history, and Emacs tools.
 
 After an unnamed session completes its first successful turn, the adapter makes
 one additional model request without tools to generate a title. Resuming an
@@ -217,11 +221,10 @@ history restoration does not download external images or read image file paths.
 
 ** Limitations and troubleshooting
 
-The adapter uses Codex's experimental dynamic-tool API. Compatibility should be
-checked after CLI upgrades. Audio and external MCP servers are not supported.
-Native shell execution, hooks, plugins, child agents, browser access, and web
-search are disabled. Workspace operations go through Emacs tools. Synchronous
-ACP requests are not supported.
+Emacs-managed sessions use Codex's experimental dynamic-tool API, with
+native workspace execution disabled. Check compatibility after CLI upgrades.
+Audio and synchronous ACP requests are unsupported. The adapter does not
+accept MCP servers through ACP session requests.
 
 - Library loading fails: check that ~acp~ and ~async~ are available and that the
   complete repository directory is on ~load-path~. The repository supplies
