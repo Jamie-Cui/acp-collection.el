@@ -4,15 +4,13 @@
 ;; Author: Jamie Cui <jamie.cui@outlook.com>
 ;; Assisted-by: Codex:GPT-6
 ;; Maintainer: Jamie Cui <jamie.cui@outlook.com>
-;; Version: 0.4.0
-;; URL: https://github.com/Jamie-Cui/codex-acp.el
+;; URL: https://github.com/Jamie-Cui/acp-collection.el
 ;; Keywords: tools, processes
-;; Package-Requires: ((emacs "30.1") (async "1.9.9"))
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
-;; This file is part of codex-acp.
+;; This file is part of acp-collection.
 ;;
-;; codex-acp is free software: you can redistribute it and/or modify
+;; acp-collection is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
@@ -23,7 +21,7 @@
 ;; GNU General Public License for more details.
 ;;
 ;; You should have received a copy of the GNU General Public License
-;; along with codex-acp.  If not, see <https://www.gnu.org/licenses/>.
+;; along with acp-collection.  If not, see <https://www.gnu.org/licenses/>.
 
 
 ;;; Commentary:

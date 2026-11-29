@@ -48,12 +48,12 @@
   `(progn
      (skip-unless codex-acp-agent-shell-test--available)
      (let ((agent-shell-agent-configs nil)
-           (codex-acp-agent-shell--config-source nil))
+           (acp-agent-shell--codex-config-source nil))
        (unwind-protect
            (progn
-             (codex-acp-agent-shell-mode 1)
+             (acp-agent-shell-codex-mode 1)
              ,@body)
-         (codex-acp-agent-shell-mode -1)))))
+         (acp-agent-shell-codex-mode -1)))))
 
 (ert-deftest codex-acp-agent-shell-test-registration-is-opt-in-and-reversible ()
   (skip-unless codex-acp-agent-shell-test--available)
@@ -62,16 +62,16 @@
     (unwind-protect
         (cl-letf (((symbol-function 'codex-acp-make-client)
                    (lambda (&rest _) (ert-fail "Configuration started Codex"))))
-          (codex-acp-agent-shell-mode 1)
-          (codex-acp-agent-shell-mode 1)
+          (acp-agent-shell-codex-mode 1)
+          (acp-agent-shell-codex-mode 1)
           (should (equal agent-shell-agent-configs
-                         '(codex-acp-agent-shell-make-config existing-agent)))
+                         '(acp-agent-shell-codex-config existing-agent)))
           (should (eq agent-shell-preferred-agent-config 'codex))
-          (should (eq (map-elt (codex-acp-agent-shell-make-config) :identifier)
+          (should (eq (map-elt (acp-agent-shell-codex-config) :identifier)
                       'codex-emacs)))
-      (codex-acp-agent-shell-mode -1))
+      (acp-agent-shell-codex-mode -1))
     (should (equal agent-shell-agent-configs '(existing-agent)))
-    (should-not (advice-member-p #'codex-acp-agent-shell--start
+    (should-not (advice-member-p #'acp-agent-shell--codex-start
                                 'agent-shell--start))))
 
 (ert-deftest codex-acp-agent-shell-test-callable-registry-stays-dynamic ()
@@ -81,14 +81,14 @@
          (agent-shell-agent-configs source))
     (unwind-protect
         (progn
-          (codex-acp-agent-shell-mode 1)
-          (codex-acp-agent-shell-mode 1)
+          (acp-agent-shell-codex-mode 1)
+          (acp-agent-shell-codex-mode 1)
           (should (equal (funcall agent-shell-agent-configs)
-                         '(codex-acp-agent-shell-make-config first)))
+                         '(acp-agent-shell-codex-config first)))
           (setq entries '(second))
           (should (equal (funcall agent-shell-agent-configs)
-                         '(codex-acp-agent-shell-make-config second))))
-      (codex-acp-agent-shell-mode -1))
+                         '(acp-agent-shell-codex-config second))))
+      (acp-agent-shell-codex-mode -1))
     (should (eq agent-shell-agent-configs source))))
 
 (ert-deftest codex-acp-agent-shell-test-probes-reuse-and-restart-replaces-client ()
@@ -102,20 +102,20 @@
                      client))))
         (unwind-protect
             (codex-acp-agent-shell-test--with-buffer
-              (let ((first (codex-acp-agent-shell--make-client (current-buffer))))
-                (should (eq first (codex-acp-agent-shell--make-client
+              (let ((first (acp-agent-shell--codex-make-client (current-buffer))))
+                (should (eq first (acp-agent-shell--codex-make-client
                                    (current-buffer))))
                 (should (= count 1))
                 (should-not (map-elt first :command))
                 (acp-shutdown :client first)
-                (let ((second (codex-acp-agent-shell--make-client (current-buffer))))
+                (let ((second (acp-agent-shell--codex-make-client (current-buffer))))
                   (should (= count 2))
                   (should-not (eq first second))
-                  (should (codex-acp-agent-shell--live-p second))))
+                  (should (acp-agent-shell--codex-live-p second))))
               (kill-buffer (current-buffer)))
           (dolist (client clients)
             ;; The explicit buffer kill must have run our cleanup hook.
-            (should-not (codex-acp-agent-shell--live-p client))
+            (should-not (acp-agent-shell--codex-live-p client))
             (acp-shutdown :client client)))))))
 
 (ert-deftest codex-acp-agent-shell-test-startup-failure-and-quit-release-client ()
@@ -127,30 +127,30 @@
                      (setq client (codex-acp-agent-shell-test--client buffer)))))
           (codex-acp-agent-shell-test--with-buffer
             (condition-case err
-                (codex-acp-agent-shell--start
+                (acp-agent-shell--codex-start
                  (lambda (&rest _)
-                   (codex-acp-agent-shell--make-client (current-buffer))
+                   (acp-agent-shell--codex-make-client (current-buffer))
                    (should (stringp (executable-find nil t)))
                    (should-not (executable-find "codex-acp-nonexistent-command"))
                    (signal condition '("Startup interrupted")))
-                 :config (codex-acp-agent-shell-make-config))
+                 :config (acp-agent-shell-codex-config))
               ((error quit) (setq caught (car err))))
             (should (eq caught condition))
-            (should-not (codex-acp-agent-shell--live-p client))
+            (should-not (acp-agent-shell--codex-live-p client))
             (should-not (map-elt client :command))
             (should-error (executable-find nil))))))))
 
 (ert-deftest codex-acp-agent-shell-test-other-agents-keep-executable-validation ()
   (codex-acp-agent-shell-test--with-mode
     (codex-acp-agent-shell-test--with-buffer
-      (let ((codex-acp-agent-shell--client
+      (let ((acp-agent-shell--codex-client
              (codex-acp-agent-shell-test--client (current-buffer))))
         (unwind-protect
             (should-error
-             (codex-acp-agent-shell--start
+             (acp-agent-shell--codex-start
               (lambda (&rest _) (executable-find nil))
               :config '((:identifier . codex))))
-          (codex-acp-agent-shell--shutdown))))))
+          (acp-agent-shell--codex-shutdown))))))
 
 (ert-deftest codex-acp-agent-shell-test-tramp-directory-survives-path-resolver ()
   (codex-acp-agent-shell-test--with-mode
@@ -159,7 +159,7 @@
       (setq-local agent-shell-path-resolver-function #'file-local-name)
       (cl-letf (((symbol-function 'codex-acp-make-client)
                  #'codex-acp-agent-shell-test--client))
-        (let* ((client (codex-acp-agent-shell--make-client (current-buffer)))
+        (let* ((client (acp-agent-shell--codex-make-client (current-buffer)))
                (state (map-elt client :codex-acp-state))
                requested)
           (setf (codex-acp--state-initialized state) t)
@@ -205,7 +205,7 @@
         (unwind-protect
             (save-window-excursion
               (setq buffer (agent-shell-start
-                            :config (codex-acp-agent-shell-make-config)))
+                            :config (acp-agent-shell-codex-config)))
               (with-current-buffer buffer
                 (should (= count 1))
                 (should (eq (map-elt agent-shell--state :client) client))
@@ -232,7 +232,7 @@
               (let ((kill-buffer-query-functions nil))
                 (kill-buffer buffer))))
           (when client
-            (should-not (codex-acp-agent-shell--live-p client))
+            (should-not (acp-agent-shell--codex-live-p client))
             (acp-shutdown :client client)))))))
 
 (provide 'codex-acp-agent-shell-test)

@@ -10,6 +10,44 @@
 (require 'ert)
 (require 'codex-acp)
 
+(ert-deftest codex-acp-test-cancel-before-turn-start-sends-one-interrupt ()
+  (dolist (notification-first '(nil t))
+    (let* ((state (codex-acp--state-create :thread "thread"))
+           (turn '((id . "turn")))
+           (started `((threadId . "thread") (turn . ,turn)))
+           reply failed result interrupts closed)
+      (setf (codex-acp--state-prompt state)
+            (cons (lambda (response) (setq result response)) #'ert-fail))
+      (cl-letf (((symbol-function 'codex-acp--cancel-tools) #'ignore)
+                ((symbol-function 'codex-acp--close)
+                 (lambda (&rest _) (setq closed t)))
+                ((symbol-function 'codex-acp--rpc)
+                 (lambda (_state method params success failure &rest _)
+                   (pcase method
+                     ("turn/start" (setq reply success))
+                     ("turn/interrupt" (push params interrupts) (setq failed failure))))))
+        (unwind-protect
+            (progn
+              (codex-acp--send-turn state nil)
+              (codex-acp--interrupt state)
+              (if notification-first
+                  (progn
+                    (codex-acp--turn-notification state "turn/started" started)
+                    (funcall reply `((turn . ,turn))))
+                (funcall reply `((turn . ,turn)))
+                (should-not interrupts)
+                (codex-acp--turn-notification state "turn/started" started))
+              (codex-acp--interrupt state)
+              (should (equal interrupts '(((threadId . "thread") (turnId . "turn")))))
+              (codex-acp--turn-notification
+               state "turn/completed"
+               `((threadId . "thread") (turn . ,(cons '(status . "interrupted") turn))))
+              (should (equal (map-elt result 'stopReason) "cancelled"))
+              (funcall failed '((message . "Late interrupt error")))
+              (should-not closed))
+          (when (timerp (codex-acp--state-cancel-timer state))
+            (cancel-timer (codex-acp--state-cancel-timer state))))))))
+
 (ert-deftest codex-acp-test-loads-text-history-larger-than-four-mib ()
   "A saved conversation's aggregate tool output can exceed four MiB."
   (let* ((items (vconcat

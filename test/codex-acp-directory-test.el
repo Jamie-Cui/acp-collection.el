@@ -5,7 +5,7 @@
 
 (require 'ert)
 (require 'codex-acp)
-(require 'codex-acp-worker)
+(require 'acp-tramp)
 
 (defmacro codex-acp-directory-test--workspace (&rest body)
   "Run BODY with isolated project, notes and unrelated directory fixtures."
@@ -27,49 +27,59 @@
        (delete-directory base t))))
 
 (ert-deftest codex-acp-directory-test-worker-survives-package-relocation ()
-  "Fresh workers load the adapter and worker from the package directory."
+  "Fresh workers load the shared workspace library from the package directory."
   (skip-unless noninteractive)
   (codex-acp-directory-test--workspace
     (write-region "Worker relocation OK\n" nil (concat project "source.el") nil 'silent)
-    (dolist (library (list codex-acp--worker-library))
-      (let ((tramp-async--workers (make-hash-table :test #'equal))
-            (deadline (+ (float-time) 15))
-            result)
-        (unwind-protect
-            (progn
-              (tramp-async-call
-               project #'codex-acp-worker-execute
-               '(((tool . "tramp_read_file")
-                  (arguments . ((path . "source.el")))
-                  (fileSizeLimit . 4096) (outputLimit . 4096)))
-               (lambda (value) (setq result value))
-               :library library :timeout 10 :mutating nil)
+    (let ((tramp-async--workers (make-hash-table :test #'equal))
+          (deadline (+ (float-time) 15))
+          result)
+      (unwind-protect
+          (progn
+            (acp-tramp-call
+             project #'acp-tramp-worker-execute
+             '(((tool . "tramp_read_file")
+                (arguments . ((path . "source.el")))
+                (fileSizeLimit . 4096) (outputLimit . 4096)))
+             (lambda (value) (setq result value))
+             :timeout 10 :mutating nil)
+            (while (and (not result) (< (float-time) deadline))
+              (accept-process-output nil 0.05))
+            (ert-info ((format "Worker result: %S" result))
+              (should (eq (plist-get result :status) 'ok))
+              (should (equal (plist-get result :value) '(t . "Worker relocation OK\n"))))
+            (let ((skill-file (expand-file-name "SKILL.md" project))
+                  (text '((type . "text") (text . "Use the selected skill"))))
+              (write-region "Skill instructions\n" nil skill-file nil 'silent)
+              (setq result nil)
+              (codex-acp--expand-prompt-input
+               state (list text `((type . "remoteSkill")
+                                  (skill . ((name . "fixture") (path . ,skill-file)))))
+               (lambda (value) (setq result value)) #'ert-fail)
               (while (and (not result) (< (float-time) deadline))
                 (accept-process-output nil 0.05))
-              (ert-info ((format "Worker library: %s; result: %S" library result))
-                (should result)
-                (should (eq (plist-get result :status) 'ok))
-                (should (equal (plist-get result :value)
-                               '(t . "Worker relocation OK\n")))))
-          (tramp-async-shutdown))))))
+              (should (equal (car result) text))
+              (should (string-match-p "remote skill fixture" (map-elt (cadr result) 'text)))
+              (should (string-suffix-p "Skill instructions\n" (map-elt (cadr result) 'text)))))
+        (tramp-async-shutdown)))))
 
 (ert-deftest codex-acp-directory-test-path-boundary ()
   (codex-acp-directory-test--workspace
     (let ((request `((allowedDirectories . (,notes)))))
-      (should-error (codex-acp-worker--path nil (concat notes "report.org")))
-      (should (equal (codex-acp-worker--path request (concat notes "new/report.org"))
+      (should-error (acp-tramp-worker--path nil (concat notes "report.org")))
+      (should (equal (acp-tramp-worker--path request (concat notes "new/report.org"))
                      (concat notes "new/report.org")))
-      (should (equal (codex-acp-worker--path request "source.el") (concat project "source.el")))
+      (should (equal (acp-tramp-worker--path request "source.el") (concat project "source.el")))
       (dolist (path (list (concat other "report.org") (concat notes "../notes-other/report.org")
                          "/ssh:elsewhere:/notes/report.org" "~/.emacs.d/test"))
-        (should-error (codex-acp-worker--path request path)))
+        (should-error (acp-tramp-worker--path request path)))
       (make-symbolic-link other (concat notes "escape"))
-      (should-error (codex-acp-worker--path request (concat notes "escape/report.org")))
+      (should-error (acp-tramp-worker--path request (concat notes "escape/report.org")))
       ;; Skill roots remain read-only exceptions, separate from user grants.
       (push (cons 'skills (list other)) request)
-      (should (equal (codex-acp-worker--path request (concat other "SKILL.md") t)
+      (should (equal (acp-tramp-worker--path request (concat other "SKILL.md") t)
                      (concat other "SKILL.md")))
-      (should-error (codex-acp-worker--path request (concat other "SKILL.md"))))))
+      (should-error (acp-tramp-worker--path request (concat other "SKILL.md"))))))
 
 (ert-deftest codex-acp-directory-test-policy-precedes-same-thread-turn ()
   (codex-acp-directory-test--workspace
@@ -450,7 +460,7 @@
           ('finish (setf (codex-acp--state-prompt state) nil))
           ('replace (setf (codex-acp--state-prompt state) (cons #'ignore #'ignore)))
           ('disconnect (codex-acp--close state "Disconnected")))
-        (funcall callback (list :status 'error :error (list 'codex-acp-directory-required notes)
+        (funcall callback (list :status 'error :error (list 'acp-tramp-directory-required notes)
                                 :uncertain (eq change 'uncertain)))
         (should-not approvals)
         (should-not (codex-acp-allowed-directories client))
@@ -475,11 +485,11 @@
   (let ((default-directory "/ssh:test@host:/project/") touched)
     (cl-letf (((symbol-function 'file-truename) (lambda (path) (setq touched t) path))
               ((symbol-function 'file-directory-p) (lambda (_) t)))
-      (should-error (codex-acp-worker--path nil "/ssh:other:/notes"))
+      (should-error (acp-tramp-worker--path nil "/ssh:other:/notes"))
       (should-not touched)
-      (let ((err (should-error (codex-acp-worker--path nil "/notes") :type 'codex-acp-directory-required)))
+      (let ((err (should-error (acp-tramp-worker--path nil "/notes") :type 'acp-tramp-directory-required)))
         (should (equal (cdr err) '("/ssh:test@host:/notes/"))))
-      (should (equal (codex-acp-worker--path '((allowedDirectories . ("/ssh:test@host:/notes/"))) "/notes/file")
+      (should (equal (acp-tramp-worker--path '((allowedDirectories . ("/ssh:test@host:/notes/"))) "/notes/file")
                      "/ssh:test@host:/notes/file")))))
 
 (ert-deftest codex-acp-directory-test-no-permission-handler-fails-closed ()

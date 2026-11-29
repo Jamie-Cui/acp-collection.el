@@ -1,10 +1,103 @@
-* codex-acp.el
+* acp-collection
 
-Use local Codex from an Emacs ACP (Agent Client Protocol) frontend. Local
-projects use native Codex tools. TRAMP projects use Emacs workspace tools so
-Codex can stay on the local host while working on an SSH host.
+An Emacs package for using Codex, Claude Code, DeepSeek Harness, and Pi through
+the Agent Client Protocol (ACP).
 
-The package provides a client factory. The frontend handles the chat interface,
+** Installation
+
+Install ~acp-collection~ to get all four adapters, the TRAMP workspace tools,
+and Agent Shell integration. It requires Emacs 30.1 or newer, ~acp~ 0.17.1 or
+newer, and ~async~ 1.9.9 or newer. Install and authenticate the CLI for each
+agent you plan to use.
+
+Use ~M-x package-install-file~ for a tar archive built from the draft MELPA
+recipe [[file:recipes/acp-collection][recipes/acp-collection]], or install from Git with ~package-vc~.
+
+#+begin_src emacs-lisp
+(package-vc-install
+ '(acp-collection :url "https://github.com/Jamie-Cui/acp-collection.el"))
+#+end_src
+
+For a source checkout, install ~acp~ and ~async~ and add the repository
+directory to ~load-path~. Use ~(require 'acp-collection)~ to load the client
+factories and integration commands.
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path "/path/to/acp-collection.el")
+(require 'acp-collection)
+#+end_src
+
+When migrating from a separate ~codex-acp~, ~claude-acp~, ~dsh-acp~, ~pi-acp~,
+~acp-tramp~, or ~acp-agent-shell~ package, use ~acp-collection~ in your package
+installation declaration, including any entry in ~package-vc-selected-packages~.
+Keep any source checkout with local changes when removing old package
+registrations. Existing client factory names, customization variables, and
+Agent Shell commands work with the new package.
+
+** Shared integrations
+
+~acp-tramp~ supplies workspace jobs for a local agent working in a TRAMP
+project. Codex, Claude Code, DSH, and Pi all start and authenticate on the
+local machine. Local projects use each agent's native tools. In a TRAMP
+project, local Emacs workers use the complete TRAMP path to read files, write
+files, and run commands on the workspace host. The SSH host only needs the
+usual TRAMP setup. The ~acp-tramp~ and ~tramp-async~ libraries serve all four
+adapters.
+
+Remote writes, edits, and commands require ACP approval in Emacs. Access
+outside the project needs a separate directory grant. Each remote connection
+holds one session. History is scoped to the project, with resume and fork
+available according to the adapter's ACP capabilities. Claude, DSH, and Pi send
+workspace tool requests over a private local Unix socket. The bridge uses a
+generated MCP configuration for Claude, a temporary profile overlay for DSH,
+and a temporary extension for Pi.
+These sessions use the shared workspace tools and keep agent-side project
+plugins, tools, and skills outside the remote workspace integration.
+
+*** Agent Shell
+
+Install [[https://github.com/xenodium/agent-shell][Agent Shell]] to use the bundled integration. From the project directory,
+run ~M-x acp-agent-shell-start-codex~,
+~acp-agent-shell-start-claude~, ~acp-agent-shell-start-dsh~, or
+~acp-agent-shell-start-pi~. Add the Claude, DSH, and Pi configurations you use
+to the picker. Enable the Codex picker entry with ~acp-agent-shell-codex-mode~.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'agent-shell
+  (require 'acp-collection)
+  (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-claude-config t)
+  (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-dsh-config t)
+  (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-pi-config t))
+#+end_src
+
+*** Agent Chat
+
+Use an Agent Chat installation that declares ~acp-collection~ in its package
+dependencies. Earlier installations declare ~codex-acp~ and need to be updated
+and reinstalled as part of the migration.
+
+Select the Emacs backend for the existing Codex entry and register the other
+agents you use. The ~:remote t~ entry enables TRAMP workspaces.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'agent-chat
+  (require 'acp-collection)
+  (setq agent-chat-codex-local-backend 'emacs)
+  (setf (alist-get 'claude-code agent-chat-agents)
+        '(:name "Claude Code" :client-maker claude-acp-make-client :remote t)
+        (alist-get 'dsh agent-chat-agents)
+        '(:name "DSH" :client-maker dsh-acp-make-client :remote t)
+        (alist-get 'pi agent-chat-agents)
+        '(:name "Pi" :client-maker pi-acp-make-client :remote t)))
+#+end_src
+
+** Codex
+
+Use local Codex from an Emacs ACP frontend. Local projects use native Codex
+tools. TRAMP projects use Emacs workspace tools so Codex can stay on the local
+host while working on an SSH host.
+
+The adapter provides a client factory. The frontend handles the chat interface,
 input, and permission prompts. Codex communicates with the adapter over stdio;
 local ~tramp-async~ workers handle file operations, commands, and remote skill
 reads, using TRAMP to reach the target host.
@@ -18,7 +111,7 @@ ACP frontend --> codex-acp.el --> local codex app-server
 The remote host does not need Codex installed. No additional TCP listener or
 project file mirror is required.
 
-** Features
+*** Features
 
 - Text and inline raster image prompts, streamed responses, and turn cancellation.
 - Session listing, resuming, forking, and asynchronous title generation.
@@ -29,39 +122,18 @@ project file mirror is required.
 - Additional input during an active turn (steering) and account quota queries,
   when the frontend integrates the corresponding extension APIs.
 
-** Requirements and setup
+*** Requirements and setup
 
-Requirements:
-
-- Emacs 30.1 or newer.
-- External Elisp packages: ~acp~ 0.17.1 or newer and ~async~ 1.9.9 or newer.
-  ~async~ starts the local Emacs workers.
-- Codex CLI 0.162.1 or newer, installed and authenticated locally.
-- An ACP frontend that supports a custom client factory and permission requests.
-
-This repository includes ~tramp-async.el~ (currently version 0.4.0),
-~codex-acp-worker.el~, and ~acp-image.el~. No separate installation of
-~tramp-async~ is needed. The remaining direct dependencies, including TRAMP,
-JSON, and Dired, are provided by Emacs.
-
-Check the CLI version and sign in from a local terminal:
+Check that the local Codex CLI is 0.162.1 or newer, then sign in from a
+terminal.
 
 #+begin_src sh
 codex --version
 codex login
 #+end_src
 
-After installing ~acp~ and ~async~, add the complete repository directory to
-~load-path~, keeping the package libraries together. Replace the path below with
-your checkout location:
-
-#+begin_src emacs-lisp
-(add-to-list 'load-path "/path/to/codex-acp.el")
-(require 'codex-acp)
-#+end_src
-
-Loading the library does not start Codex. Creating a client checks the CLI
-version and starts a local app-server process. If GUI Emacs cannot find the CLI,
+Creating a client checks the CLI version and starts a local app-server
+process. If GUI Emacs cannot find the CLI,
 set ~codex-acp-program~ to its absolute path.
 
 SSH workspaces require a local SSH client and noninteractive authentication to
@@ -70,7 +142,7 @@ process environment, but do not load the interactive Emacs init file or inherit
 its credential caches. Use ~tramp-async-worker-settings~ to pass explicit TRAMP
 settings when needed; do not store credentials there.
 
-** Frontend integration
+*** Frontend integration
 
 Set the frontend's client factory to ~#'codex-acp-make-client~. The registration
 mechanism depends on the frontend. This package does not provide a standalone
@@ -102,17 +174,17 @@ Frontends can use ~codex-acp-steer-ready-p~ and ~codex-acp-steer~ to add input t
 an active turn, ~codex-acp-read-rate-limits~ to query account quota, and
 ~codex-acp-rename-session~ to rename a session.
 
-*** Agent Shell
+**** Agent Shell
 
-Install [[https://github.com/xenodium/agent-shell][Agent Shell]] separately, then enable the optional integration:
+Enable the Codex integration to register the ~Codex Emacs~ picker entry.
 
 #+begin_src emacs-lisp
-(require 'codex-acp-agent-shell)
-(codex-acp-agent-shell-mode 1)
+(require 'acp-collection)
+(acp-agent-shell-codex-mode 1)
 #+end_src
 
 Select the ~Codex Emacs~ agent from Agent Shell, or run
-~M-x codex-acp-agent-shell-start~. To make it the default:
+~M-x acp-agent-shell-start-codex~. To make it the default:
 
 #+begin_src emacs-lisp
 (setq agent-shell-preferred-agent-config 'codex-emacs)
@@ -135,10 +207,10 @@ the private ~agent-shell--start~ entry point: it bypasses the nil-command check
 only for this adapter's live client, and closes new clients if startup fails.
 The client retains its nil command, preventing accidental raw CLI restarts.
 Loading the library alone starts no processes and installs no advice.
-Disabling ~codex-acp-agent-shell-mode~ removes registration and compatibility;
+Disabling ~acp-agent-shell-codex-mode~ removes registration and compatibility;
 running conversations close through normal Agent Shell or buffer cleanup.
 
-** Permissions and file behavior
+*** Permissions and file behavior
 
 For native local sessions, Codex applies its own sandbox and approval policy.
 The adapter forwards command and file-change approval requests to the frontend.
@@ -165,7 +237,7 @@ visiting buffers are guarded against edits while a write is in progress.
 Tools do not revert buffers automatically; inspect and refresh them as needed.
 If a worker reports uncertain side effects, inspect the target before retrying.
 
-** Skills and session history
+*** Skills and session history
 
 Local skills come from Codex's list of enabled skills. TRAMP sessions also
 search the following remote project and user directories. Each skill occupies
@@ -192,7 +264,7 @@ one additional model request without tools to generate a title. Resuming an
 unnamed session also triggers a naming attempt. Naming runs asynchronously;
 a failure does not fail the conversation.
 
-** Configuration
+*** Configuration
 
 Use ~M-x customize-group RET codex-acp RET~ to configure the adapter.
 
@@ -219,7 +291,7 @@ WebP, and GIF are supported. MIME type, actual image type, and Base64 encoding
 are validated before transmission. Images are sent as inline data URLs;
 history restoration does not download external images or read image file paths.
 
-** Limitations and troubleshooting
+*** Limitations and troubleshooting
 
 Emacs-managed sessions use Codex's experimental dynamic-tool API, with
 native workspace execution disabled. Check compatibility after CLI upgrades.
@@ -241,13 +313,15 @@ accept MCP servers through ACP session requests.
 - A write is rejected: check the permission decision and whether the target has
   a modified visiting buffer. Do not overwrite or revert unsaved edits.
 
-** Development
+*** Development
 
 - [[file:codex-acp.el][codex-acp.el]]: protocol translation, client and session lifecycle,
   permissions, and streaming.
-- [[file:codex-acp-agent-shell.el][codex-acp-agent-shell.el]]: optional Agent Shell registration and startup compatibility.
-- [[file:codex-acp-worker.el][codex-acp-worker.el]]: worker-side path validation, file and
-  command operations, and remote skill reads.
+- [[file:acp-agent-shell.el][acp-agent-shell.el]]: optional Agent Shell registration and startup compatibility.
+- [[file:acp-tramp.el][acp-tramp.el]]: workspace jobs, worker-side path validation,
+  delegated ACP sessions, file and command operations, and remote skill reads.
+- [[file:acp-tramp-tools.cjs][acp-tramp-tools.cjs]]: workspace tool entry points
+  for Claude, DSH, and Pi.
 - [[file:tramp-async.el][tramp-async.el]]: parent-side queues, deadlines, cancellation,
   write protection and lazy entry points for workers and optional UI.
 - [[file:tramp-async-worker.el][tramp-async-worker.el]]: child IPC, bounded file/command
@@ -263,10 +337,10 @@ Existing ~tramp-async-call~, ~tramp-async-submit~, worker functions and interact
 commands keep their public signatures. Core autoloads preserve callers and
 queued jobs using the former combined library. The child protocol is unchanged.
 
-** Development and packaging
+*** Development and packaging
 
-The adapter, worker, image codec and asynchronous transport are shipped together.
-This package has no dependency on Agent Chat or a personal Emacs configuration.
+The [[file:recipes/acp-collection][acp-collection recipe]] includes the adapters,
+integrations, and worker files. Agent Chat and Agent Shell are optional frontends.
 Agent Shell integration tests live here; Agent Chat integration tests belong to
 the Agent Chat repository.
 
@@ -279,7 +353,59 @@ make lint
 Set ~EMACS~ and ~ELPA_DIR~ when needed. Tests run without the user init file;
 the transport integration tests additionally use Envrc, Apheleia and Dired
 Subtree. Compilation uses a temporary output directory.
-~recipes/codex-acp~ is a draft MELPA recipe, excluding tests and developer tools.
+
+** DeepSeek Harness
+
+Use DeepSeek Harness (DSH) from an Emacs ACP frontend in local and TRAMP projects.
+The client runs ~dsh --profile acp~ over stdio and uses the DSH profile's
+provider, model, and credentials.
+
+Make sure the ~@deepseek-ai/dsh~ CLI and Node are available to Emacs. Initialize the ACP
+profile with ~dsh --profile acp --help~, then configure its provider, model,
+and credential reference in DSH. Customize ~dsh-acp-command~ if Emacs needs
+an absolute path to the executable or you use a custom ACP profile. For TRAMP
+projects, end the command with ~--profile NAME~ so the adapter can append its
+tool overlay. The integration was verified with DSH 0.2.2-rc.5.
+
+Use ~#'dsh-acp-make-client~ as the frontend's client factory.
+
+** Claude Code
+
+Use Claude Code from an Emacs ACP frontend in local and TRAMP projects. With Node.js 22
+or newer, install the [[https://github.com/agentclientprotocol/claude-agent-acp][Claude Agent ACP adapter]] and configure its Claude Code
+login or API key.
+
+#+begin_src sh
+npm install -g @agentclientprotocol/claude-agent-acp
+#+end_src
+
+Make ~claude-agent-acp~ available on Emacs's ~exec-path~ or set
+~claude-acp-command~ to the executable and its arguments. Use
+~#'claude-acp-make-client~ as the frontend's client factory.
+
+The Agent Shell entry ~Claude TRAMP~ uses the Agent Shell setting
+~agent-shell-anthropic-claude-acp-command~ and the authentication configured
+in ~agent-shell-anthropic-authentication~. The TRAMP integration was verified with
+Claude Agent ACP 0.75.1.
+
+** Pi
+
+Use the Pi coding agent from an Emacs ACP frontend in local and TRAMP projects.
+Install [[https://github.com/earendil-works/pi][Pi]] and configure a model provider in Pi. Session setup was verified
+with Pi 0.85.1, Node.js 22.22.2, and [[https://www.npmjs.com/package/pi-acp/v/0.0.35][Pi ACP adapter 0.0.35]].
+
+#+begin_src sh
+npm install -g pi-acp@0.0.35
+#+end_src
+
+This release launches the ~pi~ executable in RPC mode. Make ~pi~ and
+~pi-acp~ available in Emacs's process environment. Set ~pi-acp-command~
+to select a different path or pass adapter arguments. In TRAMP sessions,
+~pi-acp-tramp-program~ selects the local ~pi~ executable. Use
+~#'pi-acp-make-client~ as the frontend's client factory.
+
+The Agent Shell entry ~Pi TRAMP~ uses the Agent Shell setting
+~agent-shell-pi-acp-command~.
 
 ** License
 

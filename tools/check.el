@@ -38,17 +38,18 @@
 (defun package-check-lint ()
   "Check library metadata with package-lint."
   (require 'package-lint)
-  (let (failed)
+  (let ((main-file (expand-file-name "acp-collection.el" package-check-root))
+        (package-lint--allowed-prefix-mappings
+         (cons '("acp-collection" "codex-acp" "claude-acp" "dsh-acp" "pi-acp"
+                 "acp-agent-shell" "acp-image" "acp-tramp" "tramp-async")
+               package-lint--allowed-prefix-mappings))
+        failed)
     (dolist (file (package-check-files))
       (with-temp-buffer
         (insert-file-contents file)
         (setq buffer-file-name file)
         (emacs-lisp-mode)
-        (when (member (file-name-nondirectory file)
-                      '("codex-acp-worker.el" "codex-acp-agent-shell.el"))
-          (setq-local package-lint-main-file (expand-file-name "codex-acp.el" package-check-root)))
-        (when (string-prefix-p "tramp-async-" (file-name-nondirectory file))
-          (setq-local package-lint-main-file (expand-file-name "tramp-async.el" package-check-root)))
+        (setq-local package-lint-main-file main-file)
         (when-let* ((issues (package-lint-buffer)))
           (message "%s: %S" file issues)
           (when (seq-some (lambda (issue) (eq (nth 2 issue) 'error)) issues)

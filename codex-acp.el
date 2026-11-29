@@ -4,15 +4,13 @@
 ;; Author: Jamie Cui <jamie.cui@outlook.com>
 ;; Assisted-by: Codex:GPT-6
 ;; Maintainer: Jamie Cui <jamie.cui@outlook.com>
-;; Version: 0.1.0
-;; URL: https://github.com/Jamie-Cui/codex-acp.el
+;; URL: https://github.com/Jamie-Cui/acp-collection.el
 ;; Keywords: tools, processes
-;; Package-Requires: ((emacs "30.1") (acp "0.17.1") (async "1.9.9"))
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
-;; This file is part of codex-acp.
+;; This file is part of acp-collection.
 ;;
-;; codex-acp is free software: you can redistribute it and/or modify
+;; acp-collection is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
@@ -23,7 +21,7 @@
 ;; GNU General Public License for more details.
 ;;
 ;; You should have received a copy of the GNU General Public License
-;; along with codex-acp.  If not, see <https://www.gnu.org/licenses/>.
+;; along with acp-collection.  If not, see <https://www.gnu.org/licenses/>.
 
 
 ;;; Commentary:
@@ -79,11 +77,8 @@
 (require 'seq)
 (require 'acp)
 (require 'acp-image)
+(require 'acp-tramp)
 (require 'tramp)
-(require 'tramp-async)
-
-(defconst codex-acp--worker-library
-  (expand-file-name "codex-acp-worker.el" (file-name-directory (or load-file-name buffer-file-name))))
 
 (defconst codex-acp--read-tools
   '("tramp_read_file" "tramp_list_directory" "tramp_file_truename" "tramp_file_attributes"))
@@ -318,7 +313,7 @@ Combine connection grants with grants belonging to the current active turn."
 
 (defun codex-acp--rpc (state method params success failure &optional isolated)
   "Send METHOD with PARAMS on STATE, then call SUCCESS or FAILURE once.
-ISOLATED requests belong to auxiliary work; their timeout cannot close STATE."
+When ISOLATED is non-nil, FAILURE handles the consequences of a timeout."
   (let* ((id (cl-incf (codex-acp--state-serial state)))
          (timer (run-at-time
                  codex-acp-request-timeout nil
@@ -623,8 +618,8 @@ Stop automatic naming so its late callbacks cannot replace the manual name."
       (let (job)
         (condition-case err
             (setq job
-                  (tramp-async-call
-                   (codex-acp--state-directory state) 'codex-acp-worker-skills
+                  (acp-tramp-call
+                   (codex-acp--state-directory state) 'acp-tramp-worker-skills
                    (list (codex-acp--remote-skill-roots state))
                    (lambda (result)
                      (when (and (not (codex-acp--state-closed state))
@@ -637,7 +632,7 @@ Stop automatic naming so its late callbacks cannot replace the manual name."
                          (dolist (warning warnings)
                            (codex-acp--emit state :error-handlers `((message . ,warning))))
                          (codex-acp--set-skills state local-skills (when ok (plist-get value :skills))))))
-                   :library codex-acp--worker-library :mutating nil))
+                   :mutating nil))
           (error
            (codex-acp--emit state :error-handlers `((message . ,(error-message-string err))))
            (codex-acp--set-skills state local-skills nil)))
@@ -931,19 +926,6 @@ Decode JSON null as nil, matching `codex-acp--write'."
       (tramp-file-name-localname (tramp-dissect-file-name path t))
     path))
 
-(defun codex-acp--tool-text (text)
-  "Return JSON-safe display TEXT, escaping undecodable bytes as \\xNN.
-Preserve Unicode; show other Emacs-only characters as explicit escapes."
-  (with-temp-buffer
-    (seq-doseq (char (string-to-multibyte text))
-      (cond
-       ((and (<= char #x10ffff) (not (<= #xd800 char #xdfff)))
-        (insert-char char))
-       ((eq (char-charset char) 'eight-bit)
-        (insert (format "\\x%02X" (logand char #xff))))
-       (t (insert (format "\\u{%X}" char)))))
-    (buffer-string)))
-
 (defun codex-acp--tool-result (state id text success)
   "Respond to tool request ID on STATE with TEXT and SUCCESS."
   (unless (codex-acp--state-closed state)
@@ -952,7 +934,7 @@ Preserve Unicode; show other Emacs-only characters as explicit escapes."
              (result . ((success . ,(if success t :false))
                         (contentItems . [((type . "inputText")
                                           (text . ,(truncate-string-to-width
-                                                     (codex-acp--tool-text text)
+                                                     (acp-tramp-tool-text text)
                                                      codex-acp-output-limit nil nil "…")))])))))))
 
 (defun codex-acp--tool-update (state call status &optional text)
@@ -964,7 +946,7 @@ Preserve Unicode; show other Emacs-only characters as explicit escapes."
              ,@(when text
                  `((content . [((type . "content")
                                  (content . ((type . "text")
-                                             (text . ,(codex-acp--tool-text text)))))])))))))
+                                             (text . ,(acp-tramp-tool-text text)))))])))))))
 
 (defun codex-acp--job-error (result)
   "Format a failed worker RESULT, including uncertain side effects."
@@ -977,13 +959,13 @@ Preserve Unicode; show other Emacs-only characters as explicit escapes."
 CALLBACK receives the worker result.  TIMEOUT and MUTATING describe the job.
 LANE defaults to files; commands use an independent FIFO worker."
   (let ((job
-         (tramp-async-call
+         (acp-tramp-call
           (codex-acp--state-directory state) function arguments
           (lambda (result)
             (setf (codex-acp--state-jobs state)
                   (assoc-delete-all id (codex-acp--state-jobs state)))
             (unless (codex-acp--state-closed state) (funcall callback result)))
-          :library codex-acp--worker-library :timeout timeout :mutating mutating
+          :timeout timeout :mutating mutating
           :lane (or lane 'files))))
     (push (cons id (lambda () (tramp-async-cancel job))) (codex-acp--state-jobs state))
     job))
@@ -997,7 +979,7 @@ LANE defaults to files; commands use an independent FIFO worker."
         (let ((tool (map-elt call 'tool))
               (prompt (codex-acp--state-prompt state)))
           (codex-acp--submit-job
-           state id 'codex-acp-worker-execute
+           state id 'acp-tramp-worker-execute
            (list `((tool . ,tool) (arguments . ,(map-elt call 'arguments))
                    (scope . ,(symbol-name (or (map-elt (codex-acp--state-client state) :codex-acp-scope)
                                              'directory)))
@@ -1013,7 +995,7 @@ LANE defaults to files; commands use an independent FIFO worker."
              (when (and (eq prompt (codex-acp--state-prompt state))
                         (codex-acp--call-active-p state call))
                (if (and (eq (plist-get result :status) 'error)
-                        (eq (car-safe (plist-get result :error)) 'codex-acp-directory-required)
+                        (eq (car-safe (plist-get result :error)) 'acp-tramp-directory-required)
                         (not (plist-get result :uncertain)))
                    (codex-acp--request-directory state id call (cadr (plist-get result :error)))
                  (let* ((ok (eq (plist-get result :status) 'ok))
@@ -1174,18 +1156,28 @@ Offer turn and connection scopes through the ordinary permission flow."
 
 (defun codex-acp--interrupt (state)
   "Cancel tools and request interruption of STATE's active Codex turn."
-  (when (codex-acp--state-prompt state)
+  (when-let* ((prompt (codex-acp--state-prompt state)))
     (unless (codex-acp--state-cancel-timer state)
       (setf (codex-acp--state-cancel-timer state)
             (run-at-time codex-acp-request-timeout nil
                          (lambda () (codex-acp--close state "Codex cancellation timed out")))))
-    (setf (codex-acp--state-cancelling state) t)
-    (codex-acp--cancel-tools state)
-    (when (codex-acp--state-turn state)
-      (codex-acp--rpc state "turn/interrupt"
-                      `((threadId . ,(codex-acp--state-thread state))
-                        (turnId . ,(codex-acp--state-turn state)))
-                      #'ignore (lambda (err) (codex-acp--close state (format "Cancel failed: %S" err)))))))
+    (unless (codex-acp--state-cancelling state)
+      (setf (codex-acp--state-cancelling state) t)
+      (codex-acp--cancel-tools state))
+    ;; The turn/started notification confirms the server can interrupt the
+    ;; turn.  A turn/start reply alone only acknowledges its submission.
+    (when-let* ((turn (codex-acp--state-turn state))
+                ((eq prompt (codex-acp--state-prompt state)))
+                ((not (eq (codex-acp--state-cancelling state) 'interrupt-sent))))
+      (setf (codex-acp--state-cancelling state) 'interrupt-sent)
+      (codex-acp--rpc
+       state "turn/interrupt"
+       `((threadId . ,(codex-acp--state-thread state)) (turnId . ,turn))
+       #'ignore
+       (lambda (err)
+         (when (eq prompt (codex-acp--state-prompt state))
+           (codex-acp--close state (format "Cancel failed: %S" err))))
+       t))))
 
 (defun codex-acp--thread-params (state)
   "Build the isolated local Codex thread parameters for STATE."
@@ -1307,11 +1299,18 @@ Offer turn and connection scopes through the ordinary permission flow."
        ,@(when (codex-acp--state-model state) `((model . ,(codex-acp--state-model state))))
        ,@(when-let* ((effort (map-elt (codex-acp--state-client state) :codex-acp-effort)))
            `((effort . ,effort))))
-     (lambda (result)
-       (when (codex-acp--state-prompt state)
-         (setf (codex-acp--state-turn state) (map-nested-elt result '(turn id)))
-         (when (codex-acp--state-cancelling state) (codex-acp--interrupt state))))
+     #'ignore
      (lambda (err) (codex-acp--finish state err)))))
+
+(defun codex-acp--remote-skill-input (skill content)
+  "Format worker-read CONTENT for Codex using SKILL metadata."
+  `((type . "text")
+    (text . ,(format (concat "The user selected the remote skill %s. Follow its instructions "
+                             "for this turn. Its supporting files are on the session host "
+                             "under %s; read them with the Emacs workspace tools when needed.\n\n%s")
+                     (map-elt skill 'name)
+                     (codex-acp--local-name (file-name-directory (map-elt skill 'path)))
+                     content))))
 
 (defun codex-acp--expand-prompt-input (state input success failure)
   "Resolve remote skills in INPUT for STATE, using SUCCESS and FAILURE.
@@ -1321,15 +1320,19 @@ share this conversion path."
       (funcall success input)
     (condition-case err
         (codex-acp--submit-job
-         state (make-symbol "prompt") 'codex-acp-worker-prompt-input
-         (list (seq-filter (lambda (item) (equal (map-elt item 'type) "remoteSkill")) input))
+         state (make-symbol "prompt") 'acp-tramp-worker-read-skills
+         (list (cl-loop for item in input
+                        when (equal (map-elt item 'type) "remoteSkill")
+                        collect (map-elt item 'skill)))
          (lambda (result)
            (if (eq (plist-get result :status) 'ok)
                (let ((expanded (copy-sequence (plist-get result :value))))
                  (funcall success
                           (mapcar (lambda (item)
                                     (if (equal (map-elt item 'type) "remoteSkill")
-                                        (pop expanded) item)) input)))
+                                        (codex-acp--remote-skill-input
+                                         (map-elt item 'skill) (pop expanded))
+                                      item)) input)))
              (funcall failure `((message . ,(codex-acp--job-error result))))))
          tramp-async-timeout nil)
       (error (funcall failure `((message . ,(error-message-string err))))))))

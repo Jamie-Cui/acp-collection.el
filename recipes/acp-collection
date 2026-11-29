@@ -1,0 +1,7 @@
+(acp-collection :fetcher github :repo "Jamie-Cui/acp-collection.el"
+                :files ("acp-collection.el"
+                        "codex-acp.el" "claude-acp.el" "dsh-acp.el" "pi-acp.el"
+                        "acp-agent-shell.el" "codex-acp-agent-shell.el"
+                        "acp-image.el" "acp-tramp.el" "acp-tramp-tools.cjs"
+                        "tramp-async.el" "tramp-async-worker.el"
+                        "tramp-async-files.el" "tramp-async-files-worker.el"))
