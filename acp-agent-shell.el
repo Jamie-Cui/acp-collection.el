@@ -24,6 +24,7 @@
 (require 'acp)
 
 (defvar agent-shell-agent-configs)
+(defvar agent-shell--state)
 (defvar agent-shell-path-resolver-function)
 (defvar codex-acp-program)
 (defvar dsh-acp-command)
@@ -31,9 +32,12 @@
   "Command for the local agent in this TRAMP conversation.")
 
 (declare-function codex-acp-make-client "codex-acp" (&optional buffer scope))
+(declare-function codex-acp--parse-command "codex-acp" (text))
 (declare-function claude-acp-use-tramp "claude-acp" (client))
 (declare-function dsh-acp-use-tramp "dsh-acp" (client))
 (declare-function pi-acp-use-tramp "pi-acp" (client))
+(declare-function agy-acp--make-client "agy-acp" (buffer make-client))
+(declare-function agy-acp-use-tramp "agy-acp" (client))
 (declare-function agent-shell--make-acp-client "agent-shell" (&rest arguments))
 (declare-function agent-shell-make-agent-config "agent-shell" (&rest arguments))
 (declare-function agent-shell-start "agent-shell" (&rest arguments))
@@ -133,6 +137,13 @@ Release newly created clients if startup exits with an error or quit."
               (error (display-warning 'codex-acp
                                       (error-message-string err))))))))))
 
+(defun acp-agent-shell--codex-prompt-content (original prompt)
+  "Preserve a Codex /rename title in PROMPT before ORIGINAL expands mentions."
+  (if (and (map-nested-elt agent-shell--state '(:client :codex-acp-state))
+           (equal (car (codex-acp--parse-command prompt)) "rename"))
+      `(((type . "text") (text . ,(substring-no-properties prompt))))
+    (funcall original prompt)))
+
 (define-obsolete-variable-alias 'codex-acp-agent-shell-mode
   'acp-agent-shell-codex-mode "0.1.0")
 
@@ -162,7 +173,10 @@ by their conversation buffers until Agent Shell or buffer cleanup closes them."
           (add-to-list 'agent-shell-agent-configs
                        #'acp-agent-shell-codex-config))
         (advice-add 'agent-shell--start :around
-                    #'acp-agent-shell--codex-start))
+                    #'acp-agent-shell--codex-start)
+        (when (fboundp 'agent-shell--prompt-content-blocks)
+          (advice-add 'agent-shell--prompt-content-blocks :around
+                      #'acp-agent-shell--codex-prompt-content)))
     (if (and (boundp 'agent-shell-agent-configs)
              (eq agent-shell-agent-configs #'acp-agent-shell--codex-configs))
         (setq agent-shell-agent-configs acp-agent-shell--codex-config-source)
@@ -172,7 +186,8 @@ by their conversation buffers until Agent Shell or buffer cleanup closes them."
               (remq #'acp-agent-shell-codex-config
                     agent-shell-agent-configs))))
     (setq acp-agent-shell--codex-config-source nil)
-    (advice-remove 'agent-shell--start #'acp-agent-shell--codex-start)))
+    (advice-remove 'agent-shell--start #'acp-agent-shell--codex-start)
+    (advice-remove 'agent-shell--prompt-content-blocks #'acp-agent-shell--codex-prompt-content)))
 
 ;;;###autoload
 (defun acp-agent-shell-start-codex ()
@@ -293,6 +308,33 @@ by their conversation buffers until Agent Shell or buffer cleanup closes them."
   "Start a Pi conversation using Agent Shell."
   (interactive)
   (let ((config (acp-agent-shell-pi-config)))
+    (agent-shell-start :config config)))
+
+;;;; Antigravity CLI
+
+;;;###autoload
+(defun acp-agent-shell-agy-config ()
+  "Return an Agent Shell configuration for Antigravity CLI."
+  (require 'agy-acp)
+  (require 'agent-shell)
+  (acp-agent-shell--with-tramp
+   (agent-shell-make-agent-config
+    :identifier 'agy
+    :mode-line-name "Antigravity CLI"
+    :buffer-name "Antigravity CLI"
+    :shell-prompt "Antigravity> "
+    :shell-prompt-regexp "Antigravity> "
+    :client-maker
+    (lambda (buffer)
+      (agy-acp--make-client buffer #'agent-shell--make-acp-client))
+    :install-instructions "Install Antigravity CLI (agy) and run agy acp --login.")
+   #'agy-acp-use-tramp))
+
+;;;###autoload
+(defun acp-agent-shell-start-agy ()
+  "Start an Antigravity CLI conversation in Agent Shell."
+  (interactive)
+  (let ((config (acp-agent-shell-agy-config)))
     (agent-shell-start :config config)))
 
 (define-obsolete-function-alias 'codex-acp-agent-shell-make-config

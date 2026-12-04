@@ -20,8 +20,8 @@
   (let* ((directory (buffer-local-value 'default-directory buffer))
          (state (codex-acp--state-create :directory directory
                                         :local-directory directory))
-         (process (make-pipe-process :name "codex-acp-agent-shell-test"
-                                     :noquery t))
+         (process (make-process :name "codex-acp-agent-shell-test"
+                                :command '("cat") :connection-type 'pipe :noquery t))
          (client (acp-make-client
                   :context-buffer buffer :command "codex"
                   :request-sender #'codex-acp--request
@@ -175,33 +175,44 @@
           (should (equal (codex-acp--state-directory state)
                          "/ssh:codex-test@invalid:/workspace/project/")))))))
 
-(ert-deftest codex-acp-agent-shell-test-real-frontend-initializes-one-client ()
+(ert-deftest codex-acp-agent-shell-test-real-frontend-initializes-and-runs-commands ()
   (codex-acp-agent-shell-test--with-mode
     (let ((agent-shell-session-strategy 'new)
           (agent-shell-transcript-file-path-function nil)
           (agent-shell-show-welcome-message nil)
           (agent-shell-chat-mode-enabled nil)
+          (agent-shell-prefer-viewport-interaction nil)
           (agent-shell-mode-hook nil)
           (count 0)
-          buffer client methods)
+          (name "Notes @README.org")
+          buffer client methods rename-reply saved-name)
       (cl-letf (((symbol-function 'codex-acp-make-client)
                  (lambda (context &optional _scope)
                    (cl-incf count)
                    (setq client (codex-acp-agent-shell-test--client context))))
                 ((symbol-function 'codex-acp--write) #'ignore)
                 ((symbol-function 'codex-acp--title-ready) #'ignore)
-                ((symbol-function 'codex-acp--refresh-skills) #'ignore)
+                ((symbol-function 'codex-acp--refresh-skills)
+                 (lambda (state)
+                   (codex-acp--set-skills
+                    state nil '(((name . "shell-skill") (description . "Shell test skill")
+                                 (source . remote))))))
                 ((symbol-function 'agent-shell--display-buffer) #'ignore)
                 ((symbol-function 'codex-acp--rpc)
-                 (lambda (_state method _params success &rest _)
+                 (lambda (_state method params success &rest _)
                    (push method methods)
-                   (funcall success
-                            (pcase method
-                              ("initialize" nil)
-                              ("thread/start" '((thread . ((id . "test-thread")))
-                                                (model . "test-model")))
-                              ("model/list" '((data . [((model . "test-model")
-                                                       (displayName . "Test"))]))))))))
+                   (pcase method
+                     ("initialize" (funcall success nil))
+                     ("thread/start" (funcall success '((thread . ((id . "test-thread")))
+                                                        (model . "test-model"))))
+                     ("model/list" (funcall success '((data . [((model . "test-model")
+                                                               (displayName . "Test"))]))))
+                     ("thread/list"
+                      (funcall success `((data . [((id . "test-thread") (name . ,saved-name))]))))
+                     ("thread/name/set"
+                      (should (equal params `((threadId . "test-thread") (name . ,name))))
+                      (setq rename-reply success))
+                     (_ (ert-fail method))))))
         (unwind-protect
             (save-window-excursion
               (setq buffer (agent-shell-start
@@ -215,6 +226,22 @@
                 (should-not (map-elt client :command))
                 (should (equal (reverse methods)
                                '("initialize" "thread/start" "model/list")))
+                (dolist (name '("rename" "skills" "$shell-skill"))
+                  (should (seq-find (lambda (entry) (equal name (map-elt entry 'name)))
+                                    (map-elt agent-shell--state :available-commands))))
+                (agent-shell-insert :text "/skills" :submit t :no-focus t :shell-buffer buffer)
+                (should (string-match-p "Shell test skill" (buffer-string)))
+                (should (string-match-p "Available skills" (buffer-string)))
+                (should-not (map-elt agent-shell--state :active-requests))
+                (agent-shell-insert :text (concat "/rename " name)
+                                    :submit t :no-focus t :shell-buffer buffer)
+                (should (map-elt agent-shell--state :active-requests))
+                (setq saved-name name)
+                (funcall rename-reply nil)
+                (should (equal (map-nested-elt agent-shell--state '(:session :title)) name))
+                (should (string-match-p "Session renamed[.]" (buffer-string)))
+                (should (equal (remove "thread/list" (reverse methods))
+                               '("initialize" "thread/start" "model/list" "thread/name/set")))
                 (let (failure)
                   (agent-shell--send-request
                    :state agent-shell--state :client client

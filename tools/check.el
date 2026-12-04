@@ -40,7 +40,7 @@
   (require 'package-lint)
   (let ((main-file (expand-file-name "acp-collection.el" package-check-root))
         (package-lint--allowed-prefix-mappings
-         (cons '("acp-collection" "codex-acp" "claude-acp" "dsh-acp" "pi-acp"
+         (cons '("acp-collection" "codex-acp" "claude-acp" "dsh-acp" "pi-acp" "agy-acp"
                  "acp-agent-shell" "acp-image" "acp-tramp" "tramp-async")
                package-lint--allowed-prefix-mappings))
         failed)

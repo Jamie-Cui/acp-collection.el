@@ -5,9 +5,11 @@
 (require 'claude-acp)
 (require 'dsh-acp)
 (require 'pi-acp)
+(require 'agy-acp)
 
 (ert-deftest acp-tramp-agent-factories-use-the-shared-client-only-for-tramp ()
-  (dolist (factory '(claude-acp-make-client dsh-acp-make-client pi-acp-make-client))
+  (dolist (factory '(claude-acp-make-client dsh-acp-make-client pi-acp-make-client
+                     agy-acp-make-client))
     (with-temp-buffer
       (let ((local (funcall factory)))
         (should-not (map-elt local :acp-tramp-session)))
@@ -27,6 +29,48 @@
         (should (equal (map-nested-elt list-request '(:params cwd))
                        (directory-file-name (acp-tramp--session-control state))))
         (should-not (map-elt client :process))))))
+
+(ert-deftest acp-tramp-agy-selects-the-restricted-agent-and-its-workspace-mcp ()
+  (let ((acp-tramp-control-directory (make-temp-file "agy-tramp-test-" t)))
+    (unwind-protect
+        (with-temp-buffer
+          (setq default-directory "/ssh:example.invalid:/project/")
+          (let* ((client (agy-acp-make-client))
+                 (state (map-elt client :acp-tramp-session))
+                 (control (acp-tramp--session-control state))
+                 (socket-dir (expand-file-name "local-socket" control))
+                 (default-directory control))
+            (setf (acp-tramp--session-socket-directory state) socket-dir)
+            (agy-acp--prepare-workspace client socket-dir)
+            (should (equal (map-elt client :command-params)
+                           '("acp" "--agent" "emacs-tramp-workspace"
+                             "--include-default-customizations=false")))
+            (with-temp-buffer
+              (insert-file-contents
+               (expand-file-name ".agents/agents/emacs-tramp-workspace.md" control))
+              (should (search-forward "inheritMcp: false" nil t))
+              (should (search-forward "tools: [send_message]" nil t)))
+            (cl-letf (((symbol-function 'executable-find)
+                       (lambda (_) "/example/bin/node")))
+              (dolist (method '("session/new" "session/load" "session/resume"))
+                (let* ((request (acp-tramp--prepare-request
+                                 state `((:method . ,method)
+                                          (:params . ((cwd . "/ssh:example.invalid:/project/")
+                                                      (mcpServers . [ignored])
+                                                      (additionalDirectories . [ignored]))))))
+                       (servers (map-nested-elt request '(:params mcpServers)))
+                       (server (aref servers 0)))
+                  (should (= (length servers) 1))
+                  (should (equal (map-elt server 'name) "tramp_workspace"))
+                  (should (equal (map-elt server 'command) "/example/bin/node"))
+                  (should (equal (map-elt server 'args) (vector acp-tramp-tool-script)))
+                  (should (equal (map-elt server 'env)
+                                 `[((name . "ACP_TRAMP_SOCKET")
+                                    (value . ,(expand-file-name "tool" socket-dir)))
+                                   ((name . "ACP_TRAMP_WORKSPACE") (value . "/project/"))]))
+                  (should (equal (map-nested-elt request '(:params additionalDirectories))
+                                 [])))))))
+      (delete-directory acp-tramp-control-directory t))))
 
 (ert-deftest acp-tramp-agent-write-approval-is-bound-to-the-active-tool ()
   (let* ((peer (make-pipe-process :name "acp-tramp-approval-test" :noquery t))

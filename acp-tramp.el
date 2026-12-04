@@ -472,6 +472,15 @@ Pass the selected choice to CALLBACK while PEER remains open."
                              (assq-delete-all key (map-elt copy :params))))
           (assq-delete-all :params copy))))
 
+(defun acp-tramp-mcp-server (state)
+  "Return the ACP stdio MCP server definition for STATE's workspace."
+  (let ((socket (expand-file-name "tool" (acp-tramp--session-socket-directory state)))
+        (workspace (acp-tramp--local-name (acp-tramp--session-directory state)))
+        (node (or (executable-find "node") (user-error "Install Node.js for TRAMP workspace tools"))))
+    `((name . "tramp_workspace") (command . ,node) (args . [,acp-tramp-tool-script])
+      (env . [((name . "ACP_TRAMP_SOCKET") (value . ,socket))
+              ((name . "ACP_TRAMP_WORKSPACE") (value . ,workspace))]))))
+
 (defun acp-tramp--prepare-request (state request)
   "Translate REQUEST to STATE's local control process."
   (when-let* ((decorate (acp-tramp--session-request-decorator state)))

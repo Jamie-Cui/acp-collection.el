@@ -10,9 +10,9 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; ACP clients for Codex, Claude Code, DeepSeek Harness, and Pi.  Use a
-;; client factory from an ACP frontend or an `acp-agent-shell-start-*'
-;; command from a local or TRAMP project.
+;; ACP clients for Codex, Claude Code, DeepSeek Harness, Pi, and Antigravity
+;; CLI.  Use a client factory from an ACP frontend or an
+;; `acp-agent-shell-start-*' command from your project.
 
 ;;; Code:
 
@@ -20,6 +20,7 @@
 (require 'claude-acp)
 (require 'dsh-acp)
 (require 'pi-acp)
+(require 'agy-acp)
 (require 'acp-agent-shell)
 
 (provide 'acp-collection)

@@ -230,6 +230,7 @@ Quota failures are isolated from conversation execution."
     (and (codex-acp--state-p state)
          (not (codex-acp--state-closed state))
          (not (codex-acp--state-cancelling state))
+         (not (map-elt (codex-acp--state-client state) :codex-acp-command))
          (codex-acp--process-live-p (codex-acp--state-process state))
          (codex-acp--state-thread state)
          (codex-acp--state-turn state)
@@ -244,6 +245,8 @@ Never start or interrupt a turn, including if it ends while preparing input."
   (unless (and (codex-acp-steer-ready-p client)
                (equal session-id (codex-acp--state-thread (map-elt client :codex-acp-state))))
     (user-error "Steer requires an active turn in this Emacs Codex session"))
+  (when-let* ((command (codex-acp--prompt-command prompt)))
+    (user-error "Submit /%s as a separate turn" (car command)))
   (let* ((state (map-elt client :codex-acp-state))
          (turn (codex-acp--state-turn state))
          (active (codex-acp--state-prompt state)))
@@ -323,7 +326,8 @@ When ISOLATED is non-nil, FAILURE handles the consequences of a timeout."
                            (assq-delete-all id (codex-acp--state-pending state)))
                      (funcall (nth 2 entry) '((message . "Codex control request timed out")))
                      (when (and (not isolated)
-                                (member method '("initialize" "thread/start" "turn/start" "turn/interrupt")))
+                                (member method '("initialize" "thread/start" "thread/compact/start"
+                                                 "turn/start" "turn/interrupt")))
                        (codex-acp--close state "Codex control request timed out; execution state is unknown")))))))
     (push (list id success failure timer) (codex-acp--state-pending state))
     (condition-case err
@@ -597,16 +601,27 @@ Stop automatic naming so its late callbacks cannot replace the manual name."
           (puthash mention t seen)
           (push (cons (cons 'mention mention) skill) skills)))
       (setf (codex-acp--state-skills state) (nreverse skills))
-      (codex-acp--update
-       state `((sessionUpdate . "available_commands_update")
-               (availableCommands . ,(vconcat
-                                      (mapcar
-                                       (lambda (skill)
-                                         `((name . ,(concat "$" (map-elt skill 'mention)))
-                                           (description . ,(format "%s [%s]"
-                                                                   (map-elt skill 'description)
-                                                                   (map-elt skill 'source)))))
-                                       (codex-acp--state-skills state)))))))))
+      (codex-acp--publish-commands state))))
+
+(defconst codex-acp--commands
+  [((name . "compact") (description . "Compact the conversation context."))
+   ((name . "rename") (description . "Rename the current session.")
+    (input . ((hint . "<title>"))))
+   ((name . "skills") (description . "List skills available to this session."))]
+  "Built-in slash commands advertised through ACP.")
+
+(defun codex-acp--publish-commands (state)
+  "Advertise STATE's built-in slash commands and known skill mentions."
+  (codex-acp--update
+   state `((sessionUpdate . "available_commands_update")
+           (availableCommands
+            . ,(vconcat
+                codex-acp--commands
+                (mapcar (lambda (skill)
+                          `((name . ,(concat "$" (map-elt skill 'mention)))
+                            (description . ,(format "%s [%s]" (map-elt skill 'description)
+                                                    (map-elt skill 'source)))))
+                        (codex-acp--state-skills state)))))))
 
 (defun codex-acp--load-remote-skills (state local-skills)
   "Discover remote skills in a worker, then publish with LOCAL-SKILLS for STATE."
@@ -640,36 +655,49 @@ Stop automatic naming so its late callbacks cannot replace the manual name."
 
 (defun codex-acp--refresh-skills (state)
   "Fetch local Codex skills and announce them with remote skills for STATE."
-  (codex-acp--rpc
-   state "skills/list"
-   `((cwds . [,(if (codex-acp--native-p state) (codex-acp--native-directory state)
-                (codex-acp--state-local-directory state))])
-     (forceReload . t))
-   (lambda (response) (codex-acp--load-remote-skills state (codex-acp--local-skills response)))
-   (lambda (err)
-     (codex-acp--emit state :error-handlers
-                      `((message . ,(format "Local skill discovery failed: %s"
-                                            (map-elt err 'message)))))
-     (codex-acp--load-remote-skills state nil))))
+  (let ((workspace (codex-acp--state-directory state)))
+    (codex-acp--rpc
+     state "skills/list"
+     `((cwds . [,(if (codex-acp--native-p state) (codex-acp--native-directory state)
+                     (codex-acp--state-local-directory state))])
+       (forceReload . t))
+     (lambda (response)
+       (when (equal workspace (codex-acp--state-directory state))
+         (codex-acp--load-remote-skills state (codex-acp--local-skills response))))
+     (lambda (err)
+       (when (equal workspace (codex-acp--state-directory state))
+         (codex-acp--emit state :error-handlers
+                          `((message . ,(format "Local skill discovery failed: %s"
+                                                (map-elt err 'message)))))
+         (codex-acp--load-remote-skills state nil))))))
 
 (defun codex-acp--finish (state &optional failure cancelled)
   "Settle STATE's active ACP prompt, with FAILURE or CANCELLED if supplied."
   (when-let* ((prompt (codex-acp--state-prompt state)))
-    (when (timerp (codex-acp--state-cancel-timer state))
-      (cancel-timer (codex-acp--state-cancel-timer state)))
-    (setf (codex-acp--state-prompt state) nil
-          (codex-acp--state-turn state) nil
-          (codex-acp--state-cancel-timer state) nil
-          (codex-acp--state-cancelling state) nil)
-    (codex-acp--cancel-tools state)
-    (if failure (funcall (cdr prompt) failure)
-      (funcall (car prompt) `((stopReason . ,(if cancelled "cancelled" "end_turn")))))
-    (unless (or failure cancelled) (codex-acp--title-start state))))
+    (let* ((client (codex-acp--state-client state))
+           (command (map-elt client :codex-acp-command)))
+      (when (timerp (codex-acp--state-cancel-timer state))
+        (cancel-timer (codex-acp--state-cancel-timer state)))
+      (setf (codex-acp--state-prompt state) nil
+            (codex-acp--state-turn state) nil
+            (codex-acp--state-cancel-timer state) nil
+            (codex-acp--state-cancelling state) nil)
+      (when command (map-put! client :codex-acp-command nil))
+      (codex-acp--cancel-tools state)
+      (if failure (funcall (cdr prompt) failure)
+        (unless cancelled
+          (pcase command
+            ('compact (codex-acp--command-message state "Context compacted."))
+            ('rename (codex-acp--command-message state "Session renamed."))))
+        (funcall (car prompt) `((stopReason . ,(if cancelled "cancelled" "end_turn")))))
+      (unless (or failure cancelled command) (codex-acp--title-start state)))))
 
 (defun codex-acp--close (state reason)
   "Release STATE's callbacks and owned processes after REASON."
   (unless (codex-acp--state-closed state)
     (setf (codex-acp--state-closed state) t)
+    (when (map-elt (codex-acp--state-client state) :codex-acp-command)
+      (map-put! (codex-acp--state-client state) :codex-acp-command nil))
     (setf (map-elt (codex-acp--state-client state) :codex-acp-allowed-directories) nil)
     (codex-acp--title-stop state)
     (when-let* ((job (codex-acp--state-catalog-job state)))
@@ -852,6 +880,7 @@ Decode JSON null as nil, matching `codex-acp--write'."
 (defun codex-acp--turn-notification (state method params)
   "Translate main conversation METHOD and PARAMS into ACP updates for STATE."
   (when (and (codex-acp--state-prompt state)
+             (not (eq (map-elt (codex-acp--state-client state) :codex-acp-command) 'rename))
              (equal (map-elt params 'threadId) (codex-acp--state-thread state)))
     (let ((turn-id (or (map-elt params 'turnId) (map-nested-elt params '(turn id)))))
       (when (or (null turn-id) (null (codex-acp--state-turn state))
@@ -873,6 +902,12 @@ Decode JSON null as nil, matching `codex-acp--write'."
                                          "agent_message_chunk" "agent_thought_chunk"))
                     (content . ((type . "text") (text . ,(map-elt params 'delta)))))))
           ((or "item/started" "item/completed")
+           (when (and (equal method "item/started") turn-id
+                      (null (codex-acp--state-turn state))
+                      (eq (map-elt (codex-acp--state-client state) :codex-acp-command) 'compact)
+                      (equal (map-nested-elt params '(item type)) "contextCompaction"))
+             (setf (codex-acp--state-turn state) turn-id)
+             (when (codex-acp--state-cancelling state) (codex-acp--interrupt state)))
            (when (codex-acp--native-p state)
              (codex-acp--native-tool-update state (map-elt params 'item) (equal method "item/started"))))
           ("turn/completed"
@@ -1179,20 +1214,141 @@ Offer turn and connection scopes through the ordinary permission flow."
            (codex-acp--close state (format "Cancel failed: %S" err))))
        t))))
 
-(defun codex-acp--thread-params (state)
-  "Build the isolated local Codex thread parameters for STATE."
-  `((cwd . ,(codex-acp--state-local-directory state))
+(defun codex-acp--thread-params (state &optional directory control)
+  "Build isolated thread parameters for STATE.
+DIRECTORY and CONTROL override the workspace and local control directories."
+  (setq directory (or directory (codex-acp--state-directory state)))
+  `((cwd . ,(or control (codex-acp--state-local-directory state)))
     (environments . []) (ephemeral . :false) (sandbox . "read-only")
     (approvalPolicy . "on-request") (dynamicTools . ,(codex-acp--tool-specs))
     ,@(when (codex-acp--state-model state) `((model . ,(codex-acp--state-model state))))
     (developerInstructions .
      ,(format "The initial working directory is %s on %s. %s All file and command operations MUST use tramp_read_file, tramp_list_directory, tramp_file_truename, tramp_file_attributes, tramp_write_file, tramp_edit_file and tramp_run_command, supplied by Emacs. Relative paths and commands without cwd use the initial directory; it does not change when a user attaches a file from elsewhere. Use absolute paths and explicit cwd for other locations. Your local Codex cwd is only adapter state. AGENTS.md is optional: when working in a directory, use tramp_list_directory first and read it with tramp_read_file only if listed. Its absence must not stop work. Do not use native Codex shell or native Codex file tools. Respect declined operations. Command argv is literal, not a shell string. %s"
-              (codex-acp--local-name (codex-acp--state-directory state))
-              (or (file-remote-p (codex-acp--state-directory state)) "the local host")
+              (codex-acp--local-name directory)
+              (or (file-remote-p directory) "the local host")
               (if (eq (map-elt (codex-acp--state-client state) :codex-acp-scope) 'host)
                   "This is a general conversation, not bound to a project. File tools may access other directories on this same host."
                 "This conversation starts bound to its project directory. The latest Emacs file-access policy lists any additional directories explicitly allowed by the user for this connection. File tools must remain within those roots. A file attachment or a path in a prompt does not grant access. Use the file tools for required work: Emacs pauses an out-of-scope operation and asks the user to allow its directory before continuing.")
               codex-acp--command-instructions))))
+
+(defun codex-acp--control-directory (directory scope)
+  "Return the stable local control directory for DIRECTORY and SCOPE."
+  (let ((path (expand-file-name
+               (concat "codex-acp-control-"
+                       (secure-hash 'sha256 (prin1-to-string (list directory (or scope 'directory)))))
+               temporary-file-directory)))
+    (make-directory path t)
+    (file-name-as-directory (file-truename path))))
+
+(defun codex-acp-workspace-change-supported-p (client)
+  "Whether CLIENT owns a resumable Codex thread."
+  (let ((state (map-elt client :codex-acp-state)))
+    (and (codex-acp--state-p state)
+         (not (codex-acp--state-closed state))
+         (codex-acp--state-thread state))))
+
+(defun codex-acp-change-workspace (client directory success failure)
+  "Move CLIENT's idle thread to DIRECTORY on the same host.
+Call SUCCESS after Codex confirms the new working directory.  On FAILURE
+the old workspace is restored, or an unusable connection is closed."
+  (unless (codex-acp-workspace-change-supported-p client)
+    (user-error "Changing workspace requires an attached Codex thread"))
+  (let* ((state (map-elt client :codex-acp-state))
+         (thread (codex-acp--state-thread state))
+         (origin (codex-acp--state-directory state))
+         (native (codex-acp--native-p state))
+         (key :codex-acp-moving-workspace))
+    (when (or (codex-acp--state-prompt state) (map-elt client key))
+      (user-error "Wait for Codex to become idle before changing workspace"))
+    (unless (equal (codex-acp--remote-prefix origin) (codex-acp--remote-prefix directory))
+      (user-error "The new workspace must be on the same host"))
+    (unless (file-directory-p directory) (user-error "Workspace directory does not exist"))
+    (let ((control (codex-acp--control-directory directory (map-elt client :codex-acp-scope)))
+          (target (and native (file-name-as-directory (file-truename directory))))
+          (old-cwd (if native (codex-acp--native-directory state)
+                     (codex-acp--state-local-directory state))))
+      ;; Existing live clients share this alist with their frontend.
+      (unless (map-contains-key client key) (nconc client (list (cons key nil))))
+      (map-put! client key t)
+      (cl-labels
+          ((failed (err)
+             (map-put! client key nil)
+             (funcall failure err))
+           (lost (err)
+             (codex-acp--close state "Could not restore the original Codex workspace")
+             (failed err))
+           (release (next on-error)
+             (codex-acp--rpc
+              state "thread/unsubscribe" `((threadId . ,thread))
+              (lambda (result)
+                (if (member (map-elt result 'status) '("unsubscribed" "notLoaded"))
+                    (funcall next)
+                  (funcall on-error '((message . "Codex did not release the thread")))))
+              on-error t))
+           (resume (workspace cwd on-ready on-error)
+             (codex-acp--rpc
+              state "thread/resume"
+              `((threadId . ,thread) (cwd . ,cwd) (excludeTurns . t)
+                ,@(unless native
+                    `((sandbox . "read-only") (approvalPolicy . "on-request")
+                      (config . ,(map-into codex-acp--config 'hash-table))
+                      (developerInstructions . ,(map-elt (codex-acp--thread-params state workspace cwd)
+                                                          'developerInstructions)))))
+              (lambda (result)
+                (let ((actual (map-elt result 'cwd)))
+                  (if (and (equal (map-nested-elt result '(thread id)) thread)
+                           (stringp actual) (equal (file-name-as-directory actual) cwd))
+                      (funcall on-ready)
+                    (funcall on-error '((message . "Codex did not confirm the requested workspace"))))))
+              on-error t))
+           (restore (err)
+             (if (codex-acp--state-closed state)
+                 (failed err)
+               (release (lambda () (resume origin old-cwd (lambda () (failed err)) #'lost))
+                        #'lost)))
+           (move ()
+             ;; Resuming a still-loaded thread rejoins it with its old cwd.
+             (release
+              (lambda ()
+                (resume
+                 directory (or target control)
+                 (lambda ()
+                   (when-let* ((job (codex-acp--state-catalog-job state)))
+                     (setf (codex-acp--state-catalog-job state) nil)
+                     (tramp-async-cancel job))
+                   (setf (codex-acp--state-directory state) directory
+                         (codex-acp--state-local-directory state) control)
+                   (when native (map-put! client :codex-acp-native-directory target))
+                   (when (map-contains-key client :codex-acp-allowed-directories)
+                     (map-put! client :codex-acp-allowed-directories nil))
+                   (codex-acp--set-skills state nil nil)
+                   (map-put! client key nil)
+                   (funcall success)
+                   (codex-acp--refresh-skills state))
+                 #'restore))
+              #'restore)))
+        (codex-acp--rpc
+         state "thread/read" `((threadId . ,thread))
+         (lambda (result)
+           (let* ((metadata (map-elt result 'thread))
+                  (path (map-elt metadata 'path)))
+             (cond
+              ((not (equal (map-elt metadata 'id) thread))
+               (failed '((message . "Codex returned a different thread"))))
+              ((and (stringp path) (file-name-absolute-p path) (not (file-remote-p path))
+                    (file-regular-p path))
+               (move))
+              (t
+               ;; A new thread has a rollout path before Codex writes the file.
+               ;; Persist it without starting a model turn or adding a user prompt.
+               (codex-acp--rpc
+                state "thread/inject_items"
+                `((threadId . ,thread)
+                  (items . [((type . "message") (role . "developer")
+                             (content . [((type . "input_text")
+                                          (text . "The client supplies the current working directory for each turn."))]))]))
+                (lambda (_result) (move)) #'failed t)))))
+         #'failed t)))))
 
 (defun codex-acp--directory-instructions (state)
   "Describe STATE's current grants, superseding policies in restored history."
@@ -1337,6 +1493,95 @@ share this conversion path."
          tramp-async-timeout nil)
       (error (funcall failure `((message . ,(error-message-string err))))))))
 
+(defun codex-acp--parse-command (text)
+  "Return (NAME . ARGUMENT) for a supported slash command in TEXT."
+  (save-match-data
+    (when (and (stringp text)
+               (string-match (rx string-start (* space) "/" (group (+ alpha))
+                                 (or space string-end))
+                             text))
+      (let ((name (downcase (match-string 1 text)))
+            (argument (substring-no-properties text (match-end 1))))
+        (when (seq-find (lambda (command) (equal (map-elt command 'name) name))
+                        codex-acp--commands)
+          (cons name (string-trim argument "[[:space:]]+" "[[:space:]]+")))))))
+
+(defun codex-acp--prompt-command (prompt)
+  "Recognize a standalone slash command in an ACP text PROMPT."
+  (when (length= prompt 1)
+    (let ((item (elt prompt 0)))
+      (when (equal (map-elt item 'type) "text")
+        (codex-acp--parse-command (map-elt item 'text))))))
+
+(defun codex-acp--command-message (state text)
+  "Display slash command result TEXT in STATE's ACP frontend."
+  (codex-acp--update
+   state `((sessionUpdate . "agent_message_chunk")
+           (content . ((type . "text") (text . ,text))))))
+
+(defun codex-acp--skills-message (state)
+  "Describe STATE's current skills using their advertised mentions."
+  (if-let* ((skills (codex-acp--state-skills state)))
+      (concat "Available skills:\n\n"
+              (mapconcat
+               (lambda (skill)
+                 (let ((description (codex-acp--title-text (map-elt skill 'description))))
+                   (concat (format "- `$%s` [%s]"
+                                   (map-elt skill 'mention) (map-elt skill 'source))
+                           (when description
+                             (concat " — " (replace-regexp-in-string "[[:space:]]+" " " description))))))
+               skills "\n"))
+    "No skills are currently available."))
+
+(defun codex-acp--rename-command (state name success failure)
+  "Rename STATE through ACP, settling SUCCESS or FAILURE after the save."
+  (if (string-empty-p name)
+      (progn
+        (codex-acp--command-message state "Usage: `/rename <title>`")
+        (funcall success '((stopReason . "end_turn"))))
+    (let ((prompt (cons success failure)))
+      (setf (codex-acp--state-prompt state) prompt
+            (map-elt (codex-acp--state-client state) :codex-acp-command) 'rename)
+      (cl-labels ((failed (err)
+                    (when (eq prompt (codex-acp--state-prompt state))
+                      (codex-acp--finish state err))))
+        (condition-case err
+            (codex-acp-rename-session
+             (codex-acp--state-client state) (codex-acp--state-thread state) name
+             (lambda (_name)
+               (when (eq prompt (codex-acp--state-prompt state))
+                 (codex-acp--finish state nil (codex-acp--state-cancelling state))))
+             #'failed)
+          (error (failed `((message . ,(error-message-string err))))))))))
+
+(defun codex-acp--compact (state success failure)
+  "Start native compaction of STATE and settle SUCCESS or FAILURE on completion."
+  (let ((prompt (cons success failure)))
+    (setf (codex-acp--state-prompt state) prompt
+          (map-elt (codex-acp--state-client state) :codex-acp-command) 'compact)
+    (codex-acp--rpc
+     state "thread/compact/start" `((threadId . ,(codex-acp--state-thread state)))
+     ;; The empty reply acknowledges submission.  turn/completed settles ACP.
+     #'ignore
+     (lambda (err)
+       (when (eq prompt (codex-acp--state-prompt state))
+         (codex-acp--finish state err))))))
+
+(defun codex-acp--submit-prompt (state prompt success failure)
+  "Handle a slash command in PROMPT or start a regular turn for STATE."
+  (let* ((command (codex-acp--prompt-command prompt))
+         (name (car command))
+         (argument (cdr command)))
+    (when (and (member name '("compact" "skills")) (not (string-empty-p argument)))
+      (user-error "/%s takes no arguments" name))
+    (pcase name
+      ("compact" (codex-acp--compact state success failure))
+      ("rename" (codex-acp--rename-command state argument success failure))
+      ("skills"
+       (codex-acp--command-message state (codex-acp--skills-message state))
+       (funcall success '((stopReason . "end_turn"))))
+      (_ (codex-acp--prepare-prompt state prompt success failure)))))
+
 (defun codex-acp--prepare-prompt (state prompt success failure)
   "Prepare PROMPT for STATE asynchronously, then use SUCCESS and FAILURE."
   (let ((input (codex-acp--prompt-input state prompt))
@@ -1458,6 +1703,7 @@ Keep catalog metadata authoritative, including reasoning effort choices."
                                                 (description . ,(map-elt item 'description))))
                                             (codex-acp--state-models state))))))))
            (codex-acp--title-ready state metadata)
+           (unless (codex-acp--state-closed state) (codex-acp--publish-commands state))
            (codex-acp--refresh-skills state))))
     (codex-acp--list-models
      state ready
@@ -1703,10 +1949,13 @@ SYNC requests are explicitly unsupported."
                                  (unless (equal value "default") value))))
                (funcall success `((configOptions . ,(codex-acp--config-options state))))))
             ("session/prompt"
-             (unless (equal (map-elt params 'sessionId) (codex-acp--state-thread state))
+             (unless (and (codex-acp--state-thread state)
+                          (equal (map-elt params 'sessionId) (codex-acp--state-thread state)))
                (error "Unknown session"))
              (when (codex-acp--state-prompt state) (error "Previous turn is still active"))
-             (codex-acp--prepare-prompt state (map-elt params 'prompt) success failure))
+             (when (map-elt client :codex-acp-moving-workspace)
+               (error "Wait for the Codex workspace change to finish"))
+             (codex-acp--submit-prompt state (map-elt params 'prompt) success failure))
             (_ (error "Unsupported ACP method: %s" (map-elt request :method)))))
       (error (funcall failure `((message . ,(error-message-string err))))))))
 
@@ -1717,7 +1966,10 @@ SYNC requests are explicitly unsupported."
     (when (and (equal (map-elt notification :method) "session/cancel")
                (equal (map-nested-elt notification '(:params sessionId))
                       (codex-acp--state-thread state)))
-      (codex-acp--interrupt state))))
+      (if (eq (map-elt (codex-acp--state-client state) :codex-acp-command) 'rename)
+          ;; The metadata RPC settles independently and still reports saved titles.
+          (setf (codex-acp--state-cancelling state) t)
+        (codex-acp--interrupt state)))))
 
 (cl-defun codex-acp--response (&key client response)
   "Apply an ACP permission RESPONSE from CLIENT exactly once."
@@ -1784,14 +2036,7 @@ The client owns one process and persistent thread."
                                   :notification-sender #'codex-acp--send-notification
                                   :response-sender #'codex-acp--response)))
     (when (version< version "0.162.1") (error "codex-acp.el requires Codex CLI 0.162.1 or newer"))
-    (setq default-directory
-          (file-name-as-directory
-           (expand-file-name
-            (concat "codex-acp-control-"
-                    (secure-hash 'sha256 (prin1-to-string (list directory (or scope 'directory)))))
-            temporary-file-directory)))
-    (make-directory default-directory t)
-    (setq default-directory (file-name-as-directory (file-truename default-directory)))
+    (setq default-directory (codex-acp--control-directory directory scope))
     (setf (codex-acp--state-local-directory state) default-directory)
     (push (cons :codex-acp-state state) client)
     ;; Keep scope on the client to preserve existing live state records when

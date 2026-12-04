@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Local tool transport used by the Claude, DSH and Pi integrations.
+// Local tool transport used by the Claude, DSH, Pi, and Antigravity integrations.
 "use strict";
 
 const net = require("node:net");

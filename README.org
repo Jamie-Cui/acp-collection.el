@@ -1,11 +1,11 @@
 * acp-collection
 
-An Emacs package for using Codex, Claude Code, DeepSeek Harness, and Pi through
-the Agent Client Protocol (ACP).
+An Emacs package for using Codex, Claude Code, DeepSeek Harness, Pi, and
+Antigravity CLI through the Agent Client Protocol (ACP).
 
 ** Installation
 
-Install ~acp-collection~ to get all four adapters, the TRAMP workspace tools,
+Install ~acp-collection~ to get all five adapters, the TRAMP workspace tools,
 and Agent Shell integration. It requires Emacs 30.1 or newer, ~acp~ 0.17.1 or
 newer, and ~async~ 1.9.9 or newer. Install and authenticate the CLI for each
 agent you plan to use.
@@ -37,20 +37,20 @@ Agent Shell commands work with the new package.
 ** Shared integrations
 
 ~acp-tramp~ supplies workspace jobs for a local agent working in a TRAMP
-project. Codex, Claude Code, DSH, and Pi all start and authenticate on the
-local machine. Local projects use each agent's native tools. In a TRAMP
-project, local Emacs workers use the complete TRAMP path to read files, write
-files, and run commands on the workspace host. The SSH host only needs the
-usual TRAMP setup. The ~acp-tramp~ and ~tramp-async~ libraries serve all four
-adapters.
+project. Codex, Claude Code, DSH, Pi, and Antigravity CLI all start and
+authenticate on the local machine. Local projects use each agent's native
+tools. In a TRAMP project, local Emacs workers use the complete TRAMP path to
+read files, write files, and run commands on the workspace host. The SSH host
+only needs the usual TRAMP setup. The ~acp-tramp~ and ~tramp-async~ libraries
+serve all five adapters.
 
 Remote writes, edits, and commands require ACP approval in Emacs. Access
 outside the project needs a separate directory grant. Each remote connection
 holds one session. History is scoped to the project, with resume and fork
-available according to the adapter's ACP capabilities. Claude, DSH, and Pi send
-workspace tool requests over a private local Unix socket. The bridge uses a
-generated MCP configuration for Claude, a temporary profile overlay for DSH,
-and a temporary extension for Pi.
+available according to the adapter's ACP capabilities. Claude, DSH, Pi, and
+Antigravity CLI send workspace tool requests over a private local Unix socket.
+The bridge uses ACP MCP configuration for Claude and Antigravity CLI, a
+temporary profile overlay for DSH, and a temporary extension for Pi.
 These sessions use the shared workspace tools and keep agent-side project
 plugins, tools, and skills outside the remote workspace integration.
 
@@ -58,26 +58,29 @@ plugins, tools, and skills outside the remote workspace integration.
 
 Install [[https://github.com/xenodium/agent-shell][Agent Shell]] to use the bundled integration. From the project directory,
 run ~M-x acp-agent-shell-start-codex~,
-~acp-agent-shell-start-claude~, ~acp-agent-shell-start-dsh~, or
-~acp-agent-shell-start-pi~. Add the Claude, DSH, and Pi configurations you use
-to the picker. Enable the Codex picker entry with ~acp-agent-shell-codex-mode~.
+~acp-agent-shell-start-claude~, ~acp-agent-shell-start-dsh~,
+~acp-agent-shell-start-pi~, or ~acp-agent-shell-start-agy~. Add the configurations
+you use to the picker. Enable the Codex picker entry with
+~acp-agent-shell-codex-mode~.
 
 #+begin_src emacs-lisp
 (with-eval-after-load 'agent-shell
   (require 'acp-collection)
   (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-claude-config t)
   (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-dsh-config t)
-  (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-pi-config t))
+  (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-pi-config t)
+  (add-to-list 'agent-shell-agent-configs #'acp-agent-shell-agy-config t))
 #+end_src
 
 *** Agent Chat
 
-Use an Agent Chat installation that declares ~acp-collection~ in its package
-dependencies. Earlier installations declare ~codex-acp~ and need to be updated
-and reinstalled as part of the migration.
+Agent Chat versions with the built-in Antigravity CLI configuration show ~agy~
+in the ~Agent:~ picker. Keep the ~acp-collection~ libraries on Emacs's
+~load-path~ so Agent Chat can load the adapter when selected.
 
-Select the Emacs backend for the existing Codex entry and register the other
-agents you use. The ~:remote t~ entry enables TRAMP workspaces.
+The following example selects the Emacs backend for Codex and registers
+additional adapters, including ~agy~ for older or customized Agent Chat
+installations. The ~:remote t~ entry enables TRAMP workspaces.
 
 #+begin_src emacs-lisp
 (with-eval-after-load 'agent-chat
@@ -88,7 +91,9 @@ agents you use. The ~:remote t~ entry enables TRAMP workspaces.
         (alist-get 'dsh agent-chat-agents)
         '(:name "DSH" :client-maker dsh-acp-make-client :remote t)
         (alist-get 'pi agent-chat-agents)
-        '(:name "Pi" :client-maker pi-acp-make-client :remote t)))
+        '(:name "Pi" :client-maker pi-acp-make-client :remote t)
+        (alist-get 'agy agent-chat-agents)
+        '(:name "Antigravity CLI" :client-maker agy-acp-make-client :remote t)))
 #+end_src
 
 ** Codex
@@ -115,6 +120,9 @@ project file mirror is required.
 
 - Text and inline raster image prompts, streamed responses, and turn cancellation.
 - Session listing, resuming, forking, and asynchronous title generation.
+- Manual context compaction with ~/compact~ in the conversation input.
+- Rename the current session with ~/rename <title>~ and list its available
+  local and TRAMP skills with ~/skills~ in Agent Chat or Agent Shell.
 - Model and reasoning effort selection, using the models returned by app-server.
 - Local and remote skill discovery through the frontend's available commands.
 - File reads, directory queries, file writes and replacements, and command
@@ -321,7 +329,7 @@ accept MCP servers through ACP session requests.
 - [[file:acp-tramp.el][acp-tramp.el]]: workspace jobs, worker-side path validation,
   delegated ACP sessions, file and command operations, and remote skill reads.
 - [[file:acp-tramp-tools.cjs][acp-tramp-tools.cjs]]: workspace tool entry points
-  for Claude, DSH, and Pi.
+  for Claude, DSH, Pi, and Antigravity CLI.
 - [[file:tramp-async.el][tramp-async.el]]: parent-side queues, deadlines, cancellation,
   write protection and lazy entry points for workers and optional UI.
 - [[file:tramp-async-worker.el][tramp-async-worker.el]]: child IPC, bounded file/command
@@ -406,6 +414,27 @@ to select a different path or pass adapter arguments. In TRAMP sessions,
 
 The Agent Shell entry ~Pi TRAMP~ uses the Agent Shell setting
 ~agent-shell-pi-acp-command~.
+
+** Antigravity CLI
+
+Use Antigravity CLI in local and TRAMP projects. Install a version that supports
+[[https://antigravity.google/docs/cli/acp/][ACP]] and sign in with ~agy acp --login~.
+The adapter runs ~agy acp~ locally over stdio and uses the CLI's cached
+credentials. For TRAMP projects, make Node.js available on Emacs's ~exec-path~.
+The adapter writes a restricted agent definition in the local control
+directory and connects the shared workspace tools over MCP. File operations
+and command execution use TRAMP and its approval flow. The remote host uses
+the usual TRAMP setup. ACP workspace tool discovery was verified with
+Antigravity CLI 1.5.22.
+
+Use ~#'agy-acp-make-client~ as the frontend's client factory or run
+~M-x acp-agent-shell-start-agy~ from a project. Set ~agy-acp-command~
+if Emacs needs an absolute executable path or additional CLI arguments.
+
+Agent Chat displays the five-hour and weekly quota for the current model
+group near the prompt. Use ~/quota~ to see the remaining quota and reset
+times for all model groups. The adapter reads account quota asynchronously
+with ~agy usage --json~.
 
 ** License
 

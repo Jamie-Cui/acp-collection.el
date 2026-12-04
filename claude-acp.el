@@ -30,13 +30,8 @@ The executable can be a command on `exec-path' or an absolute path."
   "Give a Claude session on STATE the TRAMP workspace tools."
   (if (equal (map-elt request :method) "session/list")
       request
-    (let* ((socket (expand-file-name "tool" (acp-tramp--session-socket-directory state)))
-           (workspace (acp-tramp--local-name (acp-tramp--session-directory state)))
-           (node (or (executable-find "node") (user-error "Install Node.js for Claude TRAMP tools")))
-           (server `((name . "tramp_workspace") (command . ,node)
-                     (args . [,acp-tramp-tool-script])
-                     (env . [((name . "ACP_TRAMP_SOCKET") (value . ,socket))
-                             ((name . "ACP_TRAMP_WORKSPACE") (value . ,workspace))])))
+    (let* ((workspace (acp-tramp--local-name (acp-tramp--session-directory state)))
+           (server (acp-tramp-mcp-server state))
            (instruction (format "The project is %s on a remote host. Use the tramp_workspace tools for project files and commands." workspace))
            (thinking (map-nested-elt request '(:params _meta claudeCode options thinking)))
            (allowed (vconcat (mapcar (lambda (name) (concat "mcp__tramp_workspace__" name))
