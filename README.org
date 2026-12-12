@@ -30,9 +30,11 @@ factories and integration commands.
 When migrating from a separate ~codex-acp~, ~claude-acp~, ~dsh-acp~, ~pi-acp~,
 ~acp-tramp~, or ~acp-agent-shell~ package, use ~acp-collection~ in your package
 installation declaration, including any entry in ~package-vc-selected-packages~.
-Keep any source checkout with local changes when removing old package
-registrations. Existing client factory names, customization variables, and
-Agent Shell commands work with the new package.
+An explicit ~package-vc~ install under the new name creates
+~acp-collection/~ under ~package-user-dir~. An existing installation keeps the
+directory recorded under its original name. Preserve any local checkout changes
+before removing the old package registration. Existing client factory names,
+customization variables, and Agent Shell commands work with the new package.
 
 ** Shared integrations
 
@@ -361,6 +363,13 @@ make lint
 Set ~EMACS~ and ~ELPA_DIR~ when needed. Tests run without the user init file;
 the transport integration tests additionally use Envrc, Apheleia and Dired
 Subtree. Compilation uses a temporary output directory.
+
+GitHub Actions runs these checks on Emacs 30.1 and checks the MELPA recipe.
+Run ~make ci-deps ELPA_DIR=/path/to/isolated/elpa~ to install the CI dependencies.
+~make coverage~ writes a TSV report under ~coverage/~, ~make deps-check~ compares
+the declared minimums with ELPA archive versions, and ~make docs~ exports this
+README to ~_site/index.html~. The Pages workflow publishes that page from ~main~
+when GitHub Actions is the repository's Pages publishing source.
 
 ** DeepSeek Harness
 

@@ -3,3 +3,5 @@
 *-pkg.el
 .build/
 org-tex-*
+/coverage/
+/_site/

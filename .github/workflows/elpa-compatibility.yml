@@ -1,0 +1,82 @@
+name: ELPA compatibility
+
+on:
+  pull_request:
+    paths:
+      - acp-collection.el
+      - Makefile
+      - tools/check.el
+      - .github/actions/setup-emacs/action.yml
+      - .github/scripts/monitor-elpa.js
+      - .github/workflows/elpa-compatibility.yml
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: elpa-compatibility-${{ github.event_name == 'pull_request' && github.ref || 'monitor' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-emacs
+      - name: Check direct dependencies
+        id: report
+        run: |
+          report="$RUNNER_TEMP/elpa-dependencies.tsv"
+          status=0
+          make deps-check > "$report" || status=$?
+          if ! awk -F '\t' '
+            NR == 1 { if ($0 != "package\tminimum\tcandidate\tsource\tstatus") exit 1; next }
+            NF != 5 || $0 !~ /^[A-Za-z0-9.+~\t-]+$/ { exit 1 }
+            END { if (NR < 2 || NR > 100) exit 1 }
+          ' "$report"; then
+            echo 'Dependency report unavailable. See the job log for details.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          {
+            echo '## Direct ELPA dependencies'
+            echo
+            echo '| Package | Minimum | Candidate | Source | Status |'
+            echo '| --- | --- | --- | --- | --- |'
+            awk -F '\t' 'NR > 1 { printf "| %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5 }' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf 'report=%s\n' "$(base64 -w 0 "$report")" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+  notify:
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    needs: [test, report]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Update dependency monitor issue
+        uses: actions/github-script@v9
+        env:
+          REPORT_BASE64: ${{ needs.report.outputs.report }}
+          REPORT_RESULT: ${{ needs.report.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const monitor = require('./.github/scripts/monitor-elpa.js');
+            await monitor({github, context, env: process.env});

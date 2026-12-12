@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a reproducible problem in acp-collection
+title: '[Bug] '
+labels: [bug]
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the acp-collection, Emacs, ACP, CLI, and frontend versions. Mention TRAMP if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Include the steps and the actual and expected results.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Unknown
+        - Agent adapters
+        - Agent Shell integration
+        - TRAMP or remote files
+        - Tools or permissions
+        - Packaging or CI
+        - Documentation
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Include relevant errors or logs with credentials and personal information removed.

@@ -1,0 +1,33 @@
+name: Feature request or RFC
+description: Propose a feature or architectural change for acp-collection
+title: '[Proposal] '
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: proposal-type
+    attributes:
+      label: Proposal type
+      options:
+        - Feature request
+        - Architecture RFC
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Problem and proposed outcome
+      description: Describe what you want to achieve and how you would verify it.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - Agent adapters
+        - Agent Shell integration
+        - TRAMP or remote files
+        - Tools or permissions
+        - Packaging or CI
+        - Documentation

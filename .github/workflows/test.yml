@@ -1,0 +1,40 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-emacs
+        with:
+          install-dependencies: 'true'
+      - name: Byte-compile
+        run: make compile
+      - name: Lint package metadata
+        run: make lint
+      - name: Run ERT
+        run: make test
+      - name: Check the TRAMP helper syntax
+        run: node --check acp-tramp-tools.cjs
+
+  issue-automation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test issue automation
+        run: node --test .github/scripts/*.test.js

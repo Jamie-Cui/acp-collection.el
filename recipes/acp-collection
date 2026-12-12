@@ -4,4 +4,5 @@
                         "acp-agent-shell.el" "codex-acp-agent-shell.el"
                         "acp-image.el" "acp-tramp.el" "acp-tramp-tools.cjs"
                         "tramp-async.el" "tramp-async-worker.el"
-                        "tramp-async-files.el" "tramp-async-files-worker.el"))
+                        "tramp-async-files.el" "tramp-async-files-worker.el"
+                        "LICENSE"))

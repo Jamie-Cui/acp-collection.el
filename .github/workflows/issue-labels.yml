@@ -1,0 +1,27 @@
+name: Label issues
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: issue-labels-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Apply labels from issue forms
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const labelIssue = require('./.github/scripts/label-issue.js');
+            await labelIssue({github, context});

@@ -1,0 +1,27 @@
+name: Set up Emacs
+description: Install the minimum supported Emacs and optionally the CI dependencies.
+inputs:
+  install-dependencies:
+    description: Install the runtime and CI packages into an isolated ELPA directory.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@v31.10.6
+      with:
+        github_access_token: ${{ github.token }}
+
+    - name: Install Emacs 30.1
+      shell: bash
+      run: |
+        nix profile install --accept-flake-config \
+          github:purcell/nix-emacs-ci/868482a78575138aebb1b5c16a9266b95c800f2e#emacs-30-1
+        emacs --version
+
+    - name: Install Emacs package dependencies
+      if: inputs.install-dependencies == 'true'
+      shell: bash
+      run: |
+        export ELPA_DIR="$RUNNER_TEMP/acp-collection-elpa"
+        make ci-deps
+        printf 'ELPA_DIR=%s\n' "$ELPA_DIR" >> "$GITHUB_ENV"

@@ -1,0 +1,44 @@
+name: MELPA package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-emacs
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Check the local MELPA recipe
+        env:
+          LOCAL_REPO: ${{ github.workspace }}
+          EXIST_OK: 'false'
+        run: |
+          checker="$RUNNER_TEMP/melpazoid"
+          git init "$checker"
+          git -C "$checker" fetch --depth 1 https://github.com/riscy/melpazoid.git fa703cf506963e59cc99c27f50718488aab0ecaa
+          git -C "$checker" checkout --detach FETCH_HEAD
+          cp tools/acp-collection-package-lint.el "$checker/"
+          cat >> "$checker/docker/Dockerfile" <<'DOCKERFILE'
+
+          COPY acp-collection-package-lint.el /workspace/acp-collection-package-lint.el
+          CMD ["emacs", "--no-site-file", "--batch", "--load=/workspace/acp-collection-package-lint.el", "--load=melpazoid.el"]
+          DOCKERFILE
+          export RECIPE
+          RECIPE=$(cat recipes/acp-collection)
+          make -C "$checker"
+          for file in acp-tramp-tools.cjs tramp-async-worker.el tramp-async-files-worker.el; do
+            test -f "$checker/pkg/$file"
+          done
