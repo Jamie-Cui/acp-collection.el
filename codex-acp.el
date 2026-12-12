@@ -224,6 +224,68 @@ Quota failures are isolated from conversation execution."
                         success failure t)
       (funcall failure '((message . "Codex account connection is unavailable"))))))
 
+(defconst codex-acp--prompt-suggestion-instructions
+  (concat "Predict the single message the user is most likely to send next. "
+          "Use this conversation and the user's language. Do not answer the conversation "
+          "or call tools. Return only a JSON object with key \"suggestion\". Its value must "
+          "be one line of at most 240 characters, or null if there is no clear follow-up."))
+
+(defun codex-acp--parse-prompt-suggestion (text)
+  "Extract a valid one-line suggestion from the sampled TEXT, or return nil."
+  (when (stringp text)
+    (condition-case nil
+        (let* ((object (json-parse-string text :null-object nil))
+               (suggestion (and (hash-table-p object) (gethash "suggestion" object))))
+          (when (stringp suggestion)
+            (setq suggestion (string-trim suggestion))
+            (when (and (<= 1 (length suggestion) 240)
+                       (not (string-match-p "[[:cntrl:]]" suggestion)))
+              suggestion)))
+      ((json-parse-error json-end-of-file) nil))))
+
+(defun codex-acp--cancel-prompt-sample (state id)
+  "Ask STATE's server to stop the auxiliary request ID."
+  (unless (codex-acp--state-closed state)
+    (codex-acp--rpc state "thread/sample/cancel" `((requestId . ,id))
+                    #'ignore #'ignore t)))
+
+(defun codex-acp-request-prompt-suggestion (client session-id turn-id success failure)
+  "Sample a follow-up to TURN-ID in CLIENT's SESSION-ID.
+TURN-ID is the latest completed turn, as reported in `_meta.codexTurnId'.
+Call SUCCESS with a one-line suggestion or nil, or FAILURE with an error
+alist.  Return a function that cancels the sample, or nil if no request
+was sent.  Ineligible clients and sessions receive no callback.  Sampling
+inherits the current thread's context without appending to its history."
+  (let ((state (map-elt client :codex-acp-state)))
+    (when (and (codex-acp--state-p state)
+               (not (codex-acp--state-closed state))
+               (not (codex-acp--state-prompt state))
+               (not (map-elt client :codex-acp-moving-workspace))
+               (equal session-id (codex-acp--state-thread state))
+               (stringp turn-id) (not (string-empty-p turn-id)))
+      (let (id)
+        (setq id
+              (codex-acp--rpc
+               state "thread/sample"
+               `((threadId . ,session-id) (expectedTurnId . ,turn-id)
+                 (prompt . ,codex-acp--prompt-suggestion-instructions))
+               (lambda (result)
+                 (funcall success
+                          (when (equal turn-id (map-elt result 'sourceTurnId))
+                            (codex-acp--parse-prompt-suggestion (map-elt result 'text)))))
+               (lambda (err)
+                 (when (and id (equal (map-elt err 'message) "Codex control request timed out"))
+                   (codex-acp--cancel-prompt-sample state id))
+                 (funcall failure err))
+               t))
+        (when id
+          (lambda ()
+            (when-let* ((entry (assq id (codex-acp--state-pending state))))
+              (setf (codex-acp--state-pending state)
+                    (assq-delete-all id (codex-acp--state-pending state)))
+              (cancel-timer (nth 3 entry))
+              (codex-acp--cancel-prompt-sample state id))))))))
+
 (defun codex-acp-steer-ready-p (client)
   "Whether CLIENT has an active Codex turn that can accept more input."
   (let ((state (map-elt client :codex-acp-state)))
@@ -315,7 +377,8 @@ Combine connection grants with grants belonging to the current active turn."
                                                :null-object nil) "\n")))
 
 (defun codex-acp--rpc (state method params success failure &optional isolated)
-  "Send METHOD with PARAMS on STATE, then call SUCCESS or FAILURE once.
+  "Send METHOD with PARAMS on STATE and return its request ID.
+Call SUCCESS or FAILURE once, returning nil on a synchronous send failure.
 When ISOLATED is non-nil, FAILURE handles the consequences of a timeout."
   (let* ((id (cl-incf (codex-acp--state-serial state)))
          (timer (run-at-time
@@ -331,12 +394,15 @@ When ISOLATED is non-nil, FAILURE handles the consequences of a timeout."
                        (codex-acp--close state "Codex control request timed out; execution state is unknown")))))))
     (push (list id success failure timer) (codex-acp--state-pending state))
     (condition-case err
-        (codex-acp--write state `((id . ,id) (method . ,method) (params . ,params)))
+        (progn
+          (codex-acp--write state `((id . ,id) (method . ,method) (params . ,params)))
+          id)
       (error
        (cancel-timer timer)
        (setf (codex-acp--state-pending state)
              (assq-delete-all id (codex-acp--state-pending state)))
-       (funcall failure `((message . ,(error-message-string err))))))))
+       (funcall failure `((message . ,(error-message-string err))))
+       nil))))
 
 (defun codex-acp--emit (state key event)
   "Deliver EVENT to STATE's ACP handlers under KEY."
@@ -671,8 +737,8 @@ Stop automatic naming so its late callbacks cannot replace the manual name."
                                                 (map-elt err 'message)))))
          (codex-acp--load-remote-skills state nil))))))
 
-(defun codex-acp--finish (state &optional failure cancelled)
-  "Settle STATE's active ACP prompt, with FAILURE or CANCELLED if supplied."
+(defun codex-acp--finish (state &optional failure cancelled completed-turn)
+  "Settle STATE's active ACP prompt with FAILURE, CANCELLED or COMPLETED-TURN."
   (when-let* ((prompt (codex-acp--state-prompt state)))
     (let* ((client (codex-acp--state-client state))
            (command (map-elt client :codex-acp-command)))
@@ -689,7 +755,10 @@ Stop automatic naming so its late callbacks cannot replace the manual name."
           (pcase command
             ('compact (codex-acp--command-message state "Context compacted."))
             ('rename (codex-acp--command-message state "Session renamed."))))
-        (funcall (car prompt) `((stopReason . ,(if cancelled "cancelled" "end_turn")))))
+        (funcall (car prompt)
+                 `((stopReason . ,(if cancelled "cancelled" "end_turn"))
+                   ,@(when (and (not (or cancelled command)) (stringp completed-turn))
+                       `((_meta . ((codexTurnId . ,completed-turn))))))))
       (unless (or failure cancelled command) (codex-acp--title-start state)))))
 
 (defun codex-acp--close (state reason)
@@ -915,7 +984,8 @@ Decode JSON null as nil, matching `codex-acp--write'."
              (codex-acp--finish
               state (unless (member status '("completed" "interrupted"))
                       (or (map-elt turn 'error) '((message . "Codex turn did not complete successfully"))))
-              (or (codex-acp--state-cancelling state) (equal status "interrupted")))))
+              (or (codex-acp--state-cancelling state) (equal status "interrupted"))
+              turn-id)))
           ("error"
            (unless (eq (map-elt params 'willRetry) t)
              (codex-acp--finish state (or (map-elt params 'error)
