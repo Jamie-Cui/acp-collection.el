@@ -28,6 +28,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.pages.outputs.result }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,9 +43,24 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
+      - name: Check Pages publishing source
+        id: pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            try {
+              const {data: site} = await github.request('GET /repos/{owner}/{repo}/pages', context.repo);
+              if (site.build_type === 'workflow') return true;
+              core.notice('The repository uses branch-based Pages publishing.');
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              core.notice('GitHub Pages is not enabled for this repository.');
+            }
+            return false;
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: needs.build.outputs.publish == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:

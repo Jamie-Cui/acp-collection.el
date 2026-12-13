@@ -21,24 +21,40 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.10'
+      - name: Install MELPA check dependencies
+        run: |
+          export ELPA_DIR="$RUNNER_TEMP/acp-collection-melpa/elpa"
+          emacs -Q --batch -l tools/check.el \
+            --eval "(package-check-install-dependencies 'package-lint 'pkg-info)"
+          printf 'ELPA_DIR=%s\n' "$ELPA_DIR" >> "$GITHUB_ENV"
       - name: Check the local MELPA recipe
+        shell: bash
         env:
           LOCAL_REPO: ${{ github.workspace }}
-          EXIST_OK: 'false'
         run: |
           checker="$RUNNER_TEMP/melpazoid"
-          git init "$checker"
+          git init --quiet --initial-branch=main "$checker"
           git -C "$checker" fetch --depth 1 https://github.com/riscy/melpazoid.git fa703cf506963e59cc99c27f50718488aab0ecaa
           git -C "$checker" checkout --detach FETCH_HEAD
-          cp tools/acp-collection-package-lint.el "$checker/"
-          cat >> "$checker/docker/Dockerfile" <<'DOCKERFILE'
 
-          COPY acp-collection-package-lint.el /workspace/acp-collection-package-lint.el
-          CMD ["emacs", "--no-site-file", "--batch", "--load=/workspace/acp-collection-package-lint.el", "--load=melpazoid.el"]
-          DOCKERFILE
-          export RECIPE
+          export RECIPE ELISP_PATH="$checker/pkg" PACKAGE_MAIN=acp-collection.el
           RECIPE=$(cat recipes/acp-collection)
-          make -C "$checker"
+          (cd "$checker" && python3 melpazoid/melpazoid.py --license)
           for file in acp-tramp-tools.cjs tramp-async-worker.el tramp-async-files-worker.el; do
-            test -f "$checker/pkg/$file"
+            test -f "$ELISP_PATH/$file"
           done
+
+          log="$RUNNER_TEMP/melpazoid.log"
+          (
+            cd "$ELISP_PATH"
+            # Melpazoid also looks for dependencies under user-emacs-directory/elpa.
+            emacs -Q --batch \
+              --eval '(setq package-user-dir (getenv "ELPA_DIR")
+                            user-emacs-directory (file-name-directory package-user-dir))' \
+              -l "$checker/docker/.emacs" \
+              -l "$GITHUB_WORKSPACE/tools/acp-collection-package-lint.el" \
+              -l "$checker/melpazoid/melpazoid.el"
+          ) 2>&1 | tee "$log"
+          if grep -Eq ':Error: |: error: ' "$log"; then
+            exit 1
+          fi

@@ -43,13 +43,11 @@
       (unless (file-readable-p (expand-file-name index package-user-dir))
         (error "No index downloaded for %s" (car archive))))))
 
-(defun package-check-install-ci-dependencies ()
-  "Install runtime dependencies and the dependencies used by CI checks."
+(defun package-check-install-dependencies (&rest extra)
+  "Install the declared runtime requirements and each package in EXTRA."
   (package-check-refresh-archives)
-  (dolist (requirement (append (package-check-requirements)
-                               '((envrc nil) (apheleia nil) (dired-subtree nil)
-                                 (agent-shell nil) (package-lint nil))))
-    (pcase-let ((`(,name ,minimum) requirement))
+  (dolist (requirement (append (package-check-requirements) (mapcar #'list extra)))
+    (let ((name (car requirement)) (minimum (cadr requirement)))
       (unless (package-installed-p name minimum)
         (if (eq name 'emacs)
             (error "Emacs %s or newer is required" (package-version-join minimum))
@@ -57,6 +55,10 @@
         (unless (package-installed-p name minimum)
           (error "Cannot satisfy the requirement for %s %s"
                  name (package-version-join minimum)))))))
+
+(defun package-check-install-ci-dependencies ()
+  "Install runtime dependencies and the dependencies used by CI checks."
+  (package-check-install-dependencies 'envrc 'apheleia 'dired-subtree 'agent-shell 'package-lint))
 
 (defun package-check-dependency-report ()
   "Print the archive versions of direct requirements and return success."
